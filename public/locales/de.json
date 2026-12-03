@@ -79,6 +79,7 @@
     "noneRunning": "Derzeit wird keine Aufgabe ausgeführt",
     "overview": "Aufgabenübersicht",
     "running": "Laufende Aufgabe",
+    "start": "Aufgabe starten",
     "status": {
       "failed": "Fehlgeschlagen",
       "idle": "Inaktiv",
@@ -87,7 +88,8 @@
       "skipped": "Übersprungen",
       "stopped": "Gestoppt",
       "success": "Erfolgreich"
-    }
+    },
+    "stop": "Aufgabe stoppen"
   },
   "notification": {
     "script": {
@@ -321,7 +323,6 @@
     "directoryHint": "Laufzeitumgebung und Skriptdateien werden in diesem Ordner installiert.",
     "duration": "Dauer",
     "enter": "Startseite öffnen",
-    "entering": "Wird geöffnet…",
     "errorHint": "Kehren Sie zur Einrichtung zurück, um den Installationspfad zu ändern oder es erneut zu versuchen. Kopieren Sie die Protokolle, bevor Sie das Problem melden.",
     "errorTitle": "Installationsfehler",
     "exit": "Installation abbrechen",
@@ -331,11 +332,17 @@
     "legacyMigrationPrompt": "Eine ältere BAAS-Konfiguration wurde gefunden. Jetzt migrieren?",
     "legacyMigrationTitle": "BAAS migrieren",
     "legacyMigrationYes": "Ja",
+    "logReadFailed": "Installationsprotokoll konnte nicht gelesen werden ({{error}}).",
     "logs": "Installationsprotokoll",
     "noOutput": "Noch keine Terminalausgabe.",
-    "noStructuredLogs": "Keine strukturierten Protokolle erfasst.",
+    "ocrFailed": "OCR-Initialisierung fehlgeschlagen",
+    "openRuntimeLogs": "Protokollordner öffnen",
     "portableHint": "Im portablen Modus wird der Ordner der Anwendung verwendet.",
     "preparing": "Terminal wird vorbereitet…",
+    "retryRuntime": "Initialisierung wiederholen",
+    "runtimeFailed": "Backend-Initialisierung fehlgeschlagen",
+    "runtimeHint": "Prüfe das Dienstprotokoll, behebe den gemeldeten Fehler und wiederhole die Initialisierung.",
+    "runtimeTimeout": "Zeitüberschreitung beim Warten auf {{resource}}. Prüfe config/logs/baas-service.jsonl und versuche es erneut.",
     "setting": "Installationseinstellungen",
     "start": "Installation starten",
     "started": "Begonnen",
@@ -343,6 +350,7 @@
     "title": {
       "wizard": "Einrichtungsassistent"
     },
+    "waitingRuntime": "Warten auf die Backend-Initialisierung…",
     "workflowFailed": "Installation oder Update wurde nicht erfolgreich abgeschlossen."
   },
   "auth": {
@@ -1123,6 +1131,17 @@
     "formationMethod": "Teamauswahl",
     "maxRefreshCount": "Team-Aktualisierungslimit",
     "maxUnavailableStudentCount": "Nicht verfügbare Schülerinnen",
+    "seasonActive": "Läuft",
+    "seasonEnds": "Saisonende",
+    "seasonExpired": "Vorherige Saison beendet (Aktualisierung ausstehend)",
+    "seasonHighestStage": "Höchste abgeschlossene Stufe",
+    "seasonNextOpens": "Voraussichtlicher nächster Beginn",
+    "seasonOffSeason": "Saisonpause",
+    "seasonPreviousHighestStage": "Höchste Stufe der vorherigen Saison",
+    "seasonStatus": "Saisonstatus",
+    "seasonUnrecorded": "Nicht erfasst",
+    "seasonWaiting": "Der Beginn der nächsten Saison wurde noch nicht erkannt.",
+    "seasonWindow": "Saisonzeitraum",
     "useCurrentFormation": "Aktuelle Formation verwenden"
   },
   "friend": {
@@ -1445,7 +1464,9 @@
   },
   "student": {
     "add": "Schüler hinzufügen",
-    "search": "Schüler suchen"
+    "addCustomName": "„{{name}}“ hinzufügen",
+    "search": "Schüler suchen",
+    "searchOrEnterName": "Schüler suchen oder Namen eingeben"
   },
   "sweepPlan": {
     "add": "Stufe hinzufügen",
