@@ -581,7 +581,9 @@ fn android_repository_task(
             .ok_or_else(|| "android configuration not initialized".to_string())?;
         (manager.config.clone(), state.credential_dir.clone())
     };
-    let cdk = if supports_mirror_package(args.kind, config.general.channel) {
+    let cdk = if args.kind == RepositoryKind::Main
+        && supports_mirror_package(RepositoryKind::Main, config.general.channel)
+    {
         credential_dir
             .as_deref()
             .map(crate::mirrorc_credentials::load)

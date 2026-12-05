@@ -48,6 +48,34 @@ fn valid_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn normalize_version_token(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if valid_sha(trimmed) {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn can_use_mirrorc_version_check(
+    kind: RepositoryKind,
+    channel: UpdateChannel,
+    path: &Path,
+    local_version: &str,
+    has_mirrorc_cdk: bool,
+) -> bool {
+    if !has_mirrorc_cdk || !supports_mirror_package(kind, channel) {
+        return false;
+    }
+    if kind == RepositoryKind::Cpp {
+        return !path.join(".git").exists() && !valid_sha(local_version);
+    }
+    true
+}
+
 /// This is only an advisory check. Applying an update still uses the shared
 /// source validation, mirror failover and guarded forward-update workflow.
 pub fn check_update(
@@ -109,6 +137,10 @@ fn check_with(
     }
     let state = require_managed(root)?;
     let manager = ConfigManager::load_from(state.root.join("setup.toml"))?;
+    let has_mirrorc_cdk = !manager.config.general.mirrorc_cdk.trim().is_empty()
+        || !baas_updater::mirrorc_credentials::load(&state.root.join(".baas-updater"))
+            .map_err(UpdaterError::Config)?
+            .is_empty();
     let mut repositories = Vec::new();
     for (kind, name, path, recorded) in [
         (
@@ -132,41 +164,56 @@ fn check_with(
             format!("Checking {name} upstream version"),
             "running",
         ));
-        let local = RealGitExecutor
+        let local_git_sha = RealGitExecutor
             .local_sha_git2(&path)
             .ok()
             .filter(|value| valid_sha(value))
-            .or_else(|| valid_sha(recorded).then(|| recorded.clone()))
-            .unwrap_or_else(|| "unknown".into())
-            .to_ascii_lowercase();
+            .map(|value| value.to_ascii_lowercase());
+        let local = local_git_sha
+            .or_else(|| {
+                if kind == RepositoryKind::Cpp && !path.join(".git").exists() {
+                    normalize_version_token(recorded)
+                } else {
+                    let trimmed = recorded.trim();
+                    valid_sha(trimmed).then(|| trimmed.to_ascii_lowercase())
+                }
+            })
+            .unwrap_or_else(|| "unknown".into());
         let urls = repository_urls(kind, state.channel);
-        let remote_version = if supports_mirror_package(kind, state.channel)
-            && (!manager.config.general.mirrorc_cdk.trim().is_empty()
-                || !baas_updater::mirrorc_credentials::load(&state.root.join(".baas-updater"))
-                    .map_err(UpdaterError::Config)?
-                    .is_empty())
-        {
-            let latest =
-                MirrorCClient::new(ReqwestMirrorHttp).latest(kind, state.channel, &local, "")?;
+        let using_mirrorc =
+            can_use_mirrorc_version_check(kind, state.channel, &path, &local, has_mirrorc_cdk);
+        let remote_version = if using_mirrorc {
+            let query_local = if local == "unknown" { "" } else { local.as_str() };
+            let latest = MirrorCClient::new(ReqwestMirrorHttp).latest(
+                kind,
+                state.channel,
+                query_local,
+                "",
+            )?;
             if !latest.is_success() {
                 return Err(UpdaterError::MirrorC(format!(
                     "MirrorC version check failed (code {})",
                     latest.code
                 )));
             }
-            latest
+            let raw = latest
                 .latest_version_name
-                .ok_or_else(|| UpdaterError::MirrorC("MirrorC response missing version".into()))?
+                .and_then(|value| normalize_version_token(&value))
+                .ok_or_else(|| UpdaterError::MirrorC("MirrorC response missing version".into()))?;
+            if kind == RepositoryKind::Main && !valid_sha(&raw) {
+                return Err(UpdaterError::Network("invalid upstream version".into()));
+            }
+            raw
         } else {
-            remote(&urls[0], &repository_branch(kind, state.channel)?)?
+            let git_sha = remote(&urls[0], &repository_branch(kind, state.channel)?)?;
+            if !valid_sha(&git_sha) {
+                return Err(UpdaterError::Network("invalid upstream version".into()));
+            }
+            git_sha.to_ascii_lowercase()
         };
         if cancelled.load(Ordering::Relaxed) {
             return Err(UpdaterError::Cancelled);
         }
-        if !valid_sha(&remote_version) {
-            return Err(UpdaterError::Network("invalid upstream version".into()));
-        }
-        let remote_version = remote_version.to_ascii_lowercase();
         let available = local != remote_version;
         repositories.push(RepositoryUpdate {
             name: name.into(),
@@ -315,5 +362,48 @@ mod tests {
         }
         drop(lease);
         assert!(lock.try_lock().is_ok());
+    }
+
+    #[test]
+    fn mirrorc_cpp_version_check_preserves_tags_and_skips_git_checkouts() {
+        assert_eq!(
+            normalize_version_token(" v1.2.3-RC1 "),
+            Some("v1.2.3-RC1".to_string())
+        );
+        assert_eq!(
+            normalize_version_token(&"A".repeat(40)),
+            Some("a".repeat(40))
+        );
+        assert_eq!(normalize_version_token("   "), None);
+
+        let temp = tempfile::tempdir().unwrap();
+        let cpp_dir = temp.path().join("environment").join("baas_cpp");
+        std::fs::create_dir_all(&cpp_dir).unwrap();
+        let supported = supports_mirror_package(RepositoryKind::Cpp, UpdateChannel::Stable);
+        assert_eq!(
+            can_use_mirrorc_version_check(
+                RepositoryKind::Cpp,
+                UpdateChannel::Stable,
+                &cpp_dir,
+                "v1.0.0",
+                true
+            ),
+            supported
+        );
+        assert!(!can_use_mirrorc_version_check(
+            RepositoryKind::Cpp,
+            UpdateChannel::Stable,
+            &cpp_dir,
+            &"b".repeat(40),
+            true
+        ));
+        std::fs::create_dir_all(cpp_dir.join(".git")).unwrap();
+        assert!(!can_use_mirrorc_version_check(
+            RepositoryKind::Cpp,
+            UpdateChannel::Stable,
+            &cpp_dir,
+            "v1.0.0",
+            true
+        ));
     }
 }

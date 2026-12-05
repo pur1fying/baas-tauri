@@ -1111,16 +1111,18 @@ pub fn updater_check_version(
     } else {
         desktop_first_remote_sha(channel, &preferred_method)?
     };
+    let allow_mirror_cpp = (has_mirrorc_cdk || preferred_method == "mirrorc")
+        && !desktop_cpp_is_git_checkout(&manager.config, cpp_local.as_deref());
     let cpp_remote = desktop_first_cpp_remote_sha(
         channel,
         &preferred_method,
-        has_mirrorc_cdk || preferred_method == "mirrorc",
+        allow_mirror_cpp,
     )
     .ok();
-    let main_outdated = local.as_deref() != Some(remote.as_str());
+    let main_outdated = !versions_match(local.as_deref(), Some(remote.as_str()));
     let cpp_outdated = cpp_remote
         .as_deref()
-        .is_some_and(|remote_cpp| cpp_local.as_deref() != Some(remote_cpp));
+        .is_some_and(|remote_cpp| !versions_match(cpp_local.as_deref(), Some(remote_cpp)));
     Ok(UpdaterVersionCheckReport {
         update_available: main_outdated || cpp_outdated,
         local,
@@ -1479,6 +1481,35 @@ fn desktop_local_main_sha(config: &UpdaterConfig) -> Option<String> {
         return None;
     }
     git_rev_parse_head(&root).ok()
+}
+
+fn is_forty_hex_sha(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.len() == 40 && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn versions_match(lhs: Option<&str>, rhs: Option<&str>) -> bool {
+    let (Some(left), Some(right)) = (lhs.map(str::trim), rhs.map(str::trim)) else {
+        return false;
+    };
+    if is_forty_hex_sha(left) && is_forty_hex_sha(right) {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
+}
+
+fn desktop_cpp_is_git_checkout(config: &UpdaterConfig, cpp_local: Option<&str>) -> bool {
+    if cpp_local.is_some_and(is_forty_hex_sha) {
+        return true;
+    }
+    let root = PathBuf::from(config.paths.baas_root_path.trim());
+    if root.as_os_str().is_empty() {
+        return false;
+    }
+    let preferred = desktop_cpp_dir(&root);
+    preferred.join(".git").exists()
+        || (!preferred.exists() && legacy_desktop_cpp_dir(&root).join(".git").exists())
 }
 
 /// Handles the desktop local cpp sha workflow.
