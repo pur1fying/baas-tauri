@@ -23,9 +23,11 @@ import HomePage from "@/pages/HomePage";
 import SchedulerPage from "@/pages/SchedulerPage";
 import ConfigurationPage from "@/pages/ConfigurationPage";
 import SettingsPage from "@/pages/SettingsPage";
+const AutoFightPage = React.lazy(() => import("@/pages/AutoFightPage"));
 const PluginsPage = React.lazy(() => import("@/pages/PluginsPage"));
 import { normalizePageKey } from "@/shared/PageKey";
 import { PLUGIN_OPEN_EVENT } from "@/shared/Plugins";
+import { AUTOFIGHT_OPEN_EVENT } from "@/store/useAutoFightWorkbenchStore";
 import { AboutBaasProvider } from "@/context/AboutBaasProvider";
 import { ProfileActionsProvider } from "@/context/ProfileActionsProvider";
 import PageActivity from "@/components/PageActivity";
@@ -75,7 +77,7 @@ const lowPerformanceVariants: Variants = {
  * Builds a stable key so each profile-specific page instance can preserve its internal state.
  */
 const instanceKeyOf = (page: PageKey, pid?: string) =>
-  page === "home" || page === "scheduler" || page === "configuration"
+  page === "home" || page === "scheduler" || page === "configuration" || page === "autofight"
     ? `${page}:${pid ?? "none"}`
     : page;
 
@@ -96,8 +98,13 @@ export const Main: React.FC = () => {
   const activePage = normalizePageKey(selectedPage);
   useEffect(() => {
     const openPlugins = () => setActivePage("plugins");
+    const openAutofight = () => setActivePage("autofight");
     window.addEventListener(PLUGIN_OPEN_EVENT, openPlugins);
-    return () => window.removeEventListener(PLUGIN_OPEN_EVENT, openPlugins);
+    window.addEventListener(AUTOFIGHT_OPEN_EVENT, openAutofight);
+    return () => {
+      window.removeEventListener(PLUGIN_OPEN_EVENT, openPlugins);
+      window.removeEventListener(AUTOFIGHT_OPEN_EVENT, openAutofight);
+    };
   }, []);
   const { activeProfile, profiles, setActiveProfile } = useApp();
   const navigationHistory = useNavigationHistoryController();
@@ -153,6 +160,12 @@ export const Main: React.FC = () => {
         return <SchedulerPage profileId={pid} />;
       case "configuration":
         return <ConfigurationPage profileId={pid} setActivePage={setActivePage} />;
+      case "autofight":
+        return (
+          <Suspense fallback={null}>
+            <AutoFightPage profileId={pid} />
+          </Suspense>
+        );
       case "plugins":
         return (
           <Suspense fallback={null}>
@@ -196,7 +209,11 @@ export const Main: React.FC = () => {
                 (__WITH_ANDROID__
                   ? "absolute inset-0 overflow-y-auto scroll-embedded pr-2"
                   : "app-page-scroll absolute inset-0 overflow-y-auto scroll-embedded px-5 pb-3 pt-5 lg:px-8 lg:pb-6 lg:pt-6") +
-                (page === "plugins" ? " xl:flex xl:flex-col xl:overflow-hidden" : "")
+                (page === "autofight"
+                  ? " flex flex-col overflow-hidden"
+                  : page === "plugins"
+                    ? " xl:flex xl:flex-col xl:overflow-hidden"
+                    : "")
               }
               data-page={page}
               variants={lowPerformanceMode ? lowPerformanceVariants : variants}

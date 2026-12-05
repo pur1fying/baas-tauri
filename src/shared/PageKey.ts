@@ -4,6 +4,7 @@ import type { PageKey } from "@/types/app";
 export function normalizePageKey(page: unknown): PageKey {
   return page === "scheduler" ||
     page === "configuration" ||
+    page === "autofight" ||
     page === "settings" ||
     page === "plugins"
     ? page

@@ -52,7 +52,7 @@ export type Theme = "light" | "dark" | "system";
 /**
  * Identifiers for each primary application route.
  */
-export type PageKey = "home" | "scheduler" | "configuration" | "plugins" | "settings";
+export type PageKey = "home" | "scheduler" | "configuration" | "autofight" | "plugins" | "settings";
 
 export interface ProfileProps {
   profileId?: string;
@@ -139,6 +139,8 @@ interface WsMessageItem {
   status?: InitState | StatusItem | WrappedStatusItem | string;
   timestamp?: number;
   request_timestamp?: number;
+  config_id?: string;
+  event?: any;
   data?: any;
   resource?: string;
   resource_id?: string;

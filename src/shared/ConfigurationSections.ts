@@ -390,7 +390,15 @@ export const CONFIGURATION_SECTIONS: readonly ConfigurationSectionDefinition[] =
     group: "feature",
     title: "tactical",
     description: "description.tactical",
-    keywords: ["tactical.hardLevel", "configurationHelp.tacticalDifficulty"],
+    keywords: [
+      "tactical.hardLevel",
+      "tactical.mode",
+      "tactical.manualHighLevel",
+      "tactical.executionBackend",
+      "tactical.openWorkbench",
+      "configurationDifficulties.lunatic",
+      "configurationHelp.tacticalDifficulty",
+    ],
   },
   {
     id: "finalRestrictionRls",

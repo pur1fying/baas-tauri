@@ -29,8 +29,9 @@
     "test:android-bootstrap": "python scripts/tests/test_android_bootstrap_preserve.py",
     "test:android-smoke": "bun scripts/android-smoke.mjs",
     "test:transport": "bun test tests/frontend",
-    "i18n:check": "bun scripts/i18n.mjs check",
-    "i18n:sync": "bun scripts/i18n.mjs sync",
+    "test:unit": "vitest run",
+    "i18n:check": "node scripts/i18n.mjs check",
+    "i18n:sync": "node scripts/i18n.mjs sync",
     "tauri": "tauri",
     "tauri:android:build": "tauri android build",
     "tauri:android:build:debug": "bun scripts/android-build-debug.mjs",
@@ -40,6 +41,7 @@
     "updater": "bun scripts/updater.mjs"
   },
   "dependencies": {
+    "@dagrejs/dagre": "^3.1.1",
     "@headlessui/react": "^2.2.7",
     "@phosphor-icons/react": "^2.1.10",
     "@radix-ui/react-popover": "^1.1.15",
@@ -105,7 +107,8 @@
     "typescript": "~5.8.2",
     "typescript-eslint": "^8.59.1",
     "vite": "8.0.5",
-    "vite-plugin-compression": "^0.5.1"
+    "vite-plugin-compression": "^0.5.1",
+    "vitest": "^4.1.11"
   },
   "releaseVersion": "0.0.12.post1",
   "patchedDependencies": {
