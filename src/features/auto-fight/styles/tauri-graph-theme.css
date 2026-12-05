@@ -1,0 +1,53 @@
+/* Bridges ComfyUI-inspired state-graph tokens (--af-*) to baas-tauri light & dark tokens.
+ * Uses standard CSS custom properties and rgba() literals so Android WebView (chrome64)
+ * CSS compatibility transforms succeed without color-mix().
+ */
+.auto-fight-workspace {
+  --af-canvas-bg: var(--background);
+  --af-canvas-dots: var(--border-strong);
+  --af-surface: var(--surface-secondary);
+  --af-surface-raised: var(--card);
+  --af-surface-hover: var(--accent);
+  --af-border: var(--border);
+  --af-border-strong: var(--border-strong);
+  --af-text: var(--foreground);
+  --af-text-muted: var(--muted-foreground);
+
+  --af-condition: #2563eb;
+  --af-condition-muted: rgba(37, 99, 235, 0.09);
+  --af-default: #6a6b6d;
+  --af-fail: #c53330;
+  --af-fail-muted: rgba(197, 51, 48, 0.1);
+  --af-start: #138e66;
+  --af-start-muted: rgba(33, 205, 143, 0.14);
+  --af-end: #6537c2;
+  --af-end-muted: rgba(138, 96, 240, 0.14);
+  --af-success-end: #b87212;
+  --af-success-end-muted: rgba(255, 161, 22, 0.16);
+  --af-runtime: #2563eb;
+  --af-runtime-glow: rgba(37, 99, 235, 0.24);
+  --af-pending: #e08d11;
+  --af-pending-glow: rgba(224, 141, 17, 0.24);
+  --af-minimap-mask: rgba(15, 23, 42, 0.08);
+  --af-minimap-node: rgba(37, 99, 235, 0.24);
+}
+
+.dark .auto-fight-workspace {
+  --af-condition: #60a5fa;
+  --af-condition-muted: rgba(96, 165, 250, 0.13);
+  --af-default: #999999;
+  --af-fail: #ef6b68;
+  --af-fail-muted: rgba(239, 107, 104, 0.15);
+  --af-start: #4edca6;
+  --af-start-muted: rgba(78, 220, 166, 0.15);
+  --af-end: #c1aefc;
+  --af-end-muted: rgba(193, 174, 252, 0.16);
+  --af-success-end: #ffd173;
+  --af-success-end-muted: rgba(255, 182, 61, 0.16);
+  --af-runtime: #60a5fa;
+  --af-runtime-glow: rgba(96, 165, 250, 0.3);
+  --af-pending: #ffb63d;
+  --af-pending-glow: rgba(255, 182, 61, 0.28);
+  --af-minimap-mask: rgba(0, 0, 0, 0.42);
+  --af-minimap-node: rgba(96, 165, 250, 0.3);
+}

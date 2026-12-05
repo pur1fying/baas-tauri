@@ -193,6 +193,7 @@ const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, desktopExp
       label: t("nav.configuration"),
       compactLabel: t("nav.mobileConfiguration"),
     },
+    { id: "autofight", label: t("nav.autofight"), compactLabel: t("nav.mobileAutofight") },
     { id: "plugins", label: t("nav.plugins"), compactLabel: t("nav.mobilePlugins") },
     { id: "settings", label: t("nav.settings"), compactLabel: t("nav.mobileSettings") },
   ];

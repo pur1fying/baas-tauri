@@ -1,6 +1,7 @@
 import { HouseIcon } from "@phosphor-icons/react/dist/csr/House";
 import { CalendarCheckIcon } from "@phosphor-icons/react/dist/csr/CalendarCheck";
 import { SlidersHorizontalIcon } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
+import { GitBranchIcon } from "@phosphor-icons/react/dist/csr/GitBranch";
 import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/dist/csr/PuzzlePiece";
 import type { PageKey } from "@/types/app";
@@ -13,11 +14,12 @@ interface NavigationIconProps {
   className?: string;
 }
 
-// Import each icon directly so development and production load only this family of five.
+// Import each icon directly so development and production load only this family of six.
 const navigationIcons = {
   home: HouseIcon,
   scheduler: CalendarCheckIcon,
   configuration: SlidersHorizontalIcon,
+  autofight: GitBranchIcon,
   settings: GearSixIcon,
   plugins: PuzzlePieceIcon,
 } satisfies Record<PageKey, typeof HouseIcon>;

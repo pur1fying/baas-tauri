@@ -12,6 +12,7 @@ import type { BackendChannelName, BackendConnection } from "@/transport/types";
 import { subscribeWithSelector } from "zustand/middleware";
 import { getTimestampMs, isPlainObject } from "@/shared/GlobalUtilities.ts";
 import { useGlobalLogStore } from "@/store/GlobalLogStore";
+import { useAutoFightRuntimeStore } from "@/store/useAutoFightRuntimeStore";
 import { appendLogGroups, createLogBatch, groupLogEntries } from "@/store/LogBatch";
 import { t } from "i18next";
 import {
@@ -1192,6 +1193,18 @@ export const useWebSocketStore = create<WebSocketState>()(
           "log": (message: WsMessageItem) => {
             if (connectionGeneration !== transportGeneration) return;
             logBatch.push(message.entry!);
+          },
+
+          "auto_fight_event": (message: WsMessageItem) => {
+            if (connectionGeneration !== transportGeneration) return;
+            const rawPayload = isPlainObject(message.event)
+              ? message.event
+              : isPlainObject(message.data)
+                ? message.data
+                : message;
+            const fallbackConfigId =
+              typeof message.config_id === "string" ? message.config_id : undefined;
+            useAutoFightRuntimeStore.getState().ingestWireEvent(rawPayload, fallbackConfigId);
           },
 
           "status": (message: WsMessageItem) => {

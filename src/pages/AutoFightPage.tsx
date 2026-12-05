@@ -1,0 +1,886 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  AlertCircle,
+  ArrowDown,
+  ArrowRight,
+  FileCode2,
+  FolderOpen,
+  GitBranch,
+  Maximize2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  SkipForward,
+  Sparkles,
+  Upload,
+  Zap,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { useApp } from "@/context/AppContext";
+import {
+  activateDetailTab,
+  closeDetailTab,
+  computeTextSha256Hex,
+  createDetailTabsState,
+  createRuntimeObservationState,
+  DetailDock,
+  DiagnosticsPanel,
+  getLocalWorkflow,
+  INITIAL_RUNTIME_STATE,
+  listLocalWorkflows,
+  openDetailTab,
+  parseAxisJsonToViewModel,
+  pinDetailTab,
+  runtimeObservationReducer,
+  SAMPLE_SIMULATION_SCENARIOS,
+  SAMPLE_WORKFLOW,
+  SAMPLE_WORKFLOW_ID,
+  StateGraph,
+  type DetailResourceRef,
+  type LayoutDirection,
+  type LocalWorkflowSummary,
+  type ObservedRuntimeEvent,
+  type SampleSimulationScenario,
+  type StateGraphHandle,
+  type WorkflowDiagnostic,
+} from "@/features/auto-fight";
+import "@/features/auto-fight/styles/graph.css";
+import { useAppTranslation } from "@/shared/useAppTranslation";
+import {
+  runtimeStoreKey,
+  useAutoFightRuntimeStore,
+} from "@/store/useAutoFightRuntimeStore";
+import {
+  AUTOFIGHT_OPEN_EVENT,
+  useAutoFightWorkbenchStore,
+} from "@/store/useAutoFightWorkbenchStore";
+import type { ProfileProps } from "@/types/app";
+
+type ActiveSelection =
+  | { readonly source: "sample"; readonly id: string }
+  | { readonly source: "local"; readonly id: string }
+  | { readonly source: "uploaded"; readonly id: string };
+
+type CenterTab = "graph" | "events" | "diagnostics";
+
+function describeRuntimeEvent(event: ObservedRuntimeEvent["event"]): string {
+  switch (event.type) {
+    case "run-started":
+      return `run-started -> ${event.stateId}`;
+    case "state-entered":
+      return `state-entered -> ${event.stateId}`;
+    case "action-started":
+      return `action-started -> ${event.stateId} / ${event.actionId}`;
+    case "action-completed":
+      return `action-completed -> ${event.actionId} (${event.success ? "ok" : "fail"})`;
+    case "transition-selected":
+      return `transition-selected (${event.kind}) ${event.from} -> ${event.to}`;
+    case "run-paused":
+      return "run-paused";
+    case "run-resumed":
+      return "run-resumed";
+    case "run-completed":
+      return `run-completed${event.stateId ? ` @ ${event.stateId}` : ""}`;
+    case "run-failed":
+      return `run-failed: ${event.message}`;
+    case "run-reset":
+      return "run-reset";
+  }
+}
+
+const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
+  const { t } = useAppTranslation();
+  const { activeProfile } = useApp();
+  const effectiveProfileId = profileId ?? activeProfile?.id ?? "default";
+
+  const uploadedWorkflows = useAutoFightWorkbenchStore((s) => s.uploadedWorkflows);
+  const upsertUploadedWorkflow = useAutoFightWorkbenchStore((s) => s.upsertUploadedWorkflow);
+  const consumeRequestedWorkflow = useAutoFightWorkbenchStore(
+    (s) => s.consumeRequestedWorkflow
+  );
+
+  const [selection, setSelection] = useState<ActiveSelection>({
+    source: "sample",
+    id: SAMPLE_WORKFLOW_ID,
+  });
+  const [localList, setLocalList] = useState<readonly LocalWorkflowSummary[]>([]);
+  const [localOffline, setLocalOffline] = useState(false);
+  const [loadingList, setLoadingList] = useState(false);
+  const [loadingDoc, setLoadingDoc] = useState(false);
+  const [loadedLocalDoc, setLoadedLocalDoc] = useState<{
+    slug: string;
+    name: string;
+    rawJsonText: string;
+  } | null>(null);
+
+  const [direction, setDirection] = useState<LayoutDirection>("left-to-right");
+  const [centerTab, setCenterTab] = useState<CenterTab>("graph");
+  const [followActive, setFollowActive] = useState(true);
+  const [railOpen, setRailOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [resourceSearch, setResourceSearch] = useState("");
+  const [tabsState, setTabsState] = useState(createDetailTabsState);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  // Offline demo simulation controller when viewing built-in sample workflow.
+  const [simScenarioId, setSimScenarioId] =
+    useState<SampleSimulationScenario["id"]>("condition-path");
+  const [simStepIndex, setSimStepIndex] = useState(0);
+  const [simPlaying, setSimPlaying] = useState(false);
+  const [simObservation, setSimObservation] = useState(() =>
+    createRuntimeObservationState("demo-simulation", SAMPLE_WORKFLOW_ID)
+  );
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const graphRef = useRef<StateGraphHandle>(null);
+
+  const refreshLocalList = useCallback(async () => {
+    setLoadingList(true);
+    try {
+      const result = await listLocalWorkflows();
+      setLocalList(result.items);
+      setLocalOffline(result.offline);
+    } finally {
+      setLoadingList(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshLocalList();
+  }, [refreshLocalList]);
+
+  const selectLocalWorkflow = useCallback(
+    async (slug: string) => {
+      setSelection({ source: "local", id: slug });
+      setLoadingDoc(true);
+      try {
+        const doc = await getLocalWorkflow(slug);
+        setLoadedLocalDoc({ slug: doc.slug, name: doc.name, rawJsonText: doc.rawJsonText });
+        setTabsState(createDetailTabsState());
+      } catch (error) {
+        toast.error(t("autofight.loadFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        setLoadingDoc(false);
+      }
+    },
+    [t]
+  );
+
+  // Handle deep-link requests from TacticalConfig ("Open in Auto-Fight Workbench").
+  useEffect(() => {
+    const handleRequested = () => {
+      const slug = consumeRequestedWorkflow();
+      if (!slug) return;
+      if (slug === SAMPLE_WORKFLOW_ID) {
+        setSelection({ source: "sample", id: SAMPLE_WORKFLOW_ID });
+        return;
+      }
+      const uploaded = useAutoFightWorkbenchStore
+        .getState()
+        .uploadedWorkflows.find((item) => item.id === slug);
+      if (uploaded) {
+        setSelection({ source: "uploaded", id: uploaded.id });
+        return;
+      }
+      void selectLocalWorkflow(slug);
+    };
+    handleRequested();
+    window.addEventListener(AUTOFIGHT_OPEN_EVENT, handleRequested);
+    return () => window.removeEventListener(AUTOFIGHT_OPEN_EVENT, handleRequested);
+  }, [consumeRequestedWorkflow, selectLocalWorkflow]);
+
+  const parseOutcome = useMemo(() => {
+    if (selection.source === "sample") {
+      return {
+        ok: true,
+        workflow: SAMPLE_WORKFLOW,
+        diagnostics: SAMPLE_WORKFLOW.diagnostics,
+      };
+    }
+    if (selection.source === "uploaded") {
+      const found = uploadedWorkflows.find((item) => item.id === selection.id);
+      if (!found) {
+        return {
+          ok: false,
+          workflow: SAMPLE_WORKFLOW,
+          diagnostics: [] as readonly WorkflowDiagnostic[],
+        };
+      }
+      return parseAxisJsonToViewModel(found.rawJsonText, found.id, found.filename);
+    }
+    if (loadedLocalDoc && loadedLocalDoc.slug === selection.id) {
+      return parseAxisJsonToViewModel(
+        loadedLocalDoc.rawJsonText,
+        loadedLocalDoc.slug,
+        loadedLocalDoc.name
+      );
+    }
+    return {
+      ok: true,
+      workflow: SAMPLE_WORKFLOW,
+      diagnostics: [] as readonly WorkflowDiagnostic[],
+    };
+  }, [loadedLocalDoc, selection, uploadedWorkflows]);
+
+  const activeWorkflow = parseOutcome.workflow;
+  const diagnostics = parseOutcome.diagnostics;
+  const errorCount = diagnostics.filter((d) => d.severity === "error").length;
+  const warningCount = diagnostics.length - errorCount;
+
+  // Live Contract A observation from backend WebsocketStore.
+  const exactLiveObs = useAutoFightRuntimeStore(
+    (s) =>
+      s.observations[
+        runtimeStoreKey(effectiveProfileId, activeWorkflow?.id ?? selection.id)
+      ]
+  );
+  const profileLatestObs = useAutoFightRuntimeStore((s) => {
+    const latestKey = s.latestKeyByProfile[effectiveProfileId];
+    return latestKey ? s.observations[latestKey] : undefined;
+  });
+  const liveObservation =
+    exactLiveObs ??
+    (profileLatestObs?.visual.status === "running" ? profileLatestObs : undefined);
+
+  const activeSimScenario = useMemo(
+    () =>
+      SAMPLE_SIMULATION_SCENARIOS.find((s) => s.id === simScenarioId) ??
+      SAMPLE_SIMULATION_SCENARIOS[0],
+    [simScenarioId]
+  );
+
+  // Advance offline simulation timer when playing on the sample workflow.
+  useEffect(() => {
+    if (!simPlaying || selection.source !== "sample") return;
+    if (simStepIndex >= activeSimScenario.events.length) {
+      setSimPlaying(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const ev = activeSimScenario.events[simStepIndex];
+      if (ev) {
+        setSimObservation((prev) => runtimeObservationReducer(prev, ev));
+        setSimStepIndex((idx) => idx + 1);
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [activeSimScenario, selection.source, simPlaying, simStepIndex]);
+
+  const resetSimulation = useCallback(
+    (nextScenarioId = simScenarioId) => {
+      setSimPlaying(false);
+      setSimStepIndex(0);
+      setSimScenarioId(nextScenarioId);
+      setSimObservation(
+        createRuntimeObservationState("demo-simulation", SAMPLE_WORKFLOW_ID)
+      );
+    },
+    [simScenarioId]
+  );
+
+  const stepSimulation = useCallback(() => {
+    setSimPlaying(false);
+    const ev = activeSimScenario.events[simStepIndex];
+    if (!ev) return;
+    setSimObservation((prev) => runtimeObservationReducer(prev, ev));
+    setSimStepIndex((idx) => idx + 1);
+  }, [activeSimScenario, simStepIndex]);
+
+  const effectiveObservation =
+    liveObservation ?? (selection.source === "sample" ? simObservation : undefined);
+  const effectiveRuntimeState = effectiveObservation?.visual ?? INITIAL_RUNTIME_STATE;
+
+  const handleOpenDetail = useCallback((resource: DetailResourceRef) => {
+    setTabsState((prev) => openDetailTab(prev, resource));
+    setInspectorOpen(true);
+  }, []);
+
+  const handleImportFile = useCallback(
+    async (file: File | undefined) => {
+      if (!file) return;
+      try {
+        const rawJsonText = await file.text();
+        const sha256 = await computeTextSha256Hex(rawJsonText);
+        const slug = file.name.replace(/\.json$/i, "") || "imported-workflow";
+        const check = parseAxisJsonToViewModel(rawJsonText, slug, file.name);
+        upsertUploadedWorkflow({
+          id: slug,
+          filename: file.name,
+          rawJsonText,
+          sha256,
+        });
+        setSelection({ source: "uploaded", id: slug });
+        setTabsState(createDetailTabsState());
+        if (!check.workflow) {
+          setCenterTab("diagnostics");
+          toast.error(t("autofight.importInvalidJson"));
+        } else {
+          setCenterTab("graph");
+          toast.success(t("autofight.importSuccess", { name: check.workflow.name }));
+        }
+      } catch (error) {
+        toast.error(t("autofight.loadFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    [t, upsertUploadedWorkflow]
+  );
+
+  const normalizedSearch = resourceSearch.trim().toLocaleLowerCase();
+  const filteredStates = useMemo(() => {
+    if (!activeWorkflow) return [];
+    return Object.values(activeWorkflow.states).filter(
+      (st) =>
+        !normalizedSearch ||
+        st.name.toLocaleLowerCase().includes(normalizedSearch) ||
+        st.summary.toLocaleLowerCase().includes(normalizedSearch)
+    );
+  }, [activeWorkflow, normalizedSearch]);
+
+  const filteredActions = useMemo(() => {
+    if (!activeWorkflow) return [];
+    return Object.values(activeWorkflow.actions).filter(
+      (act) =>
+        !normalizedSearch ||
+        act.name.toLocaleLowerCase().includes(normalizedSearch) ||
+        act.summary.toLocaleLowerCase().includes(normalizedSearch)
+    );
+  }, [activeWorkflow, normalizedSearch]);
+
+  const filteredConditions = useMemo(() => {
+    if (!activeWorkflow) return [];
+    return Object.values(activeWorkflow.conditions).filter(
+      (cond) =>
+        !normalizedSearch ||
+        cond.name.toLocaleLowerCase().includes(normalizedSearch) ||
+        cond.expression.toLocaleLowerCase().includes(normalizedSearch)
+    );
+  }, [activeWorkflow, normalizedSearch]);
+
+  return (
+    <div
+      className={`auto-fight-workspace flex h-full min-h-[540px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card text-foreground ${
+        isDragOver ? "border-sky-500 ring-2 ring-sky-500/30" : "border-border"
+      }`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragOver(true);
+      }}
+      onDragLeave={() => setIsDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragOver(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file) void handleImportFile(file);
+      }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          void handleImportFile(file);
+          e.target.value = "";
+        }}
+      />
+
+      {/* Top Workbench Command Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-secondary/70 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            aria-label={
+              railOpen ? t("autofight.collapseSidebar") : t("autofight.expandSidebar")
+            }
+            onClick={() => setRailOpen((v) => !v)}
+            className="flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            {railOpen ? (
+              <PanelLeftClose className="size-4" aria-hidden="true" />
+            ) : (
+              <PanelLeftOpen className="size-4" aria-hidden="true" />
+            )}
+          </button>
+          <GitBranch className="size-4 shrink-0 text-sky-500" aria-hidden="true" />
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-semibold">
+              {activeWorkflow?.name ?? t("autofight.title")}
+            </h1>
+            <p className="truncate text-[11px] text-muted-foreground">
+              {activeWorkflow
+                ? t("autofight.resourceCounts", {
+                    states: Object.keys(activeWorkflow.states).length,
+                    actions: Object.keys(activeWorkflow.actions).length,
+                    conditions: Object.keys(activeWorkflow.conditions).length,
+                  })
+                : t("autofight.subtitle")}
+            </p>
+          </div>
+
+          {effectiveRuntimeState.status !== "idle" ? (
+            <span
+              className={`ml-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                effectiveRuntimeState.status === "running"
+                  ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                  : effectiveRuntimeState.status === "completed"
+                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                    : effectiveRuntimeState.status === "failed"
+                      ? "bg-destructive/15 text-destructive"
+                      : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+              }`}
+            >
+              <Activity className="size-3" aria-hidden="true" />
+              <span>
+                {effectiveRuntimeState.activeStateId
+                  ? `${effectiveRuntimeState.status}: ${effectiveRuntimeState.activeStateId}`
+                  : effectiveRuntimeState.status}
+              </span>
+            </span>
+          ) : null}
+        </div>
+
+        {/* Center View Mode Switcher */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center rounded-lg border border-border bg-background p-0.5">
+            <button
+              type="button"
+              onClick={() => setCenterTab("graph")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                centerTab === "graph"
+                  ? "bg-secondary text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t("autofight.tabGraph")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCenterTab("events")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                centerTab === "events"
+                  ? "bg-secondary text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t("autofight.tabEvents")} (
+              {effectiveObservation?.events.length ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setCenterTab("diagnostics")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                centerTab === "diagnostics"
+                  ? "bg-secondary text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {errorCount > 0 ? (
+                <AlertCircle className="size-3.5 text-destructive" aria-hidden="true" />
+              ) : null}
+              <span>
+                {t("autofight.tabDiagnostics")} ({errorCount + warningCount})
+              </span>
+            </button>
+          </div>
+
+          {centerTab === "graph" ? (
+            <>
+              <div className="flex items-center rounded-lg border border-border bg-background p-0.5">
+                <button
+                  type="button"
+                  aria-label={t("autofight.layoutHorizontal")}
+                  aria-pressed={direction === "left-to-right"}
+                  onClick={() => setDirection("left-to-right")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs ${
+                    direction === "left-to-right"
+                      ? "bg-secondary font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <ArrowRight className="size-3.5" aria-hidden="true" />
+                  <span>{t("autofight.layoutLrShort")}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("autofight.layoutVertical")}
+                  aria-pressed={direction === "top-to-bottom"}
+                  onClick={() => setDirection("top-to-bottom")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs ${
+                    direction === "top-to-bottom"
+                      ? "bg-secondary font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <ArrowDown className="size-3.5" aria-hidden="true" />
+                  <span>{t("autofight.layoutTbShort")}</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                aria-label={t("autofight.fitView")}
+                onClick={() => void graphRef.current?.fitView()}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-accent"
+              >
+                <Maximize2 className="size-3.5" aria-hidden="true" />
+                <span>{t("autofight.fitView")}</span>
+              </button>
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs">
+                <input
+                  type="checkbox"
+                  checked={followActive}
+                  onChange={(e) => setFollowActive(e.target.checked)}
+                  className="size-3.5 accent-sky-500"
+                />
+                <span>{t("autofight.followActive")}</span>
+              </label>
+            </>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-accent"
+          >
+            <Upload className="size-3.5" aria-hidden="true" />
+            <span>{t("autofight.importJson")}</span>
+          </button>
+
+          {!inspectorOpen ? (
+            <button
+              type="button"
+              aria-label={t("autofight.showInspector")}
+              onClick={() => setInspectorOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-accent"
+            >
+              <PanelRightOpen className="size-3.5" aria-hidden="true" />
+              <span>{t("autofight.showInspector")}</span>
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {/* Optional Demo Simulation Strip (shown on built-in sample when no live run is active) */}
+      {selection.source === "sample" && !liveObservation ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background/70 px-3 py-1.5 text-xs">
+          <div className="flex items-center gap-2">
+            <Sparkles className="size-3.5 text-amber-500" aria-hidden="true" />
+            <span className="font-medium text-muted-foreground">
+              {t("autofight.simulationLabel")}:
+            </span>
+            <select
+              aria-label={t("autofight.simulationScenario")}
+              value={simScenarioId}
+              onChange={(e) =>
+                resetSimulation(e.target.value as SampleSimulationScenario["id"])
+              }
+              className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground"
+            >
+              <option value="condition-path">{t("autofight.scenarioCondition")}</option>
+              <option value="default-path">{t("autofight.scenarioDefault")}</option>
+              <option value="action-fail-path">{t("autofight.scenarioActionFail")}</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {simPlaying ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSimPlaying(false);
+                  setSimObservation((prev) =>
+                    runtimeObservationReducer(prev, { type: "run-paused" })
+                  );
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 hover:bg-accent"
+              >
+                <Pause className="size-3" aria-hidden="true" />
+                <span>{t("autofight.simPause")}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={simStepIndex >= activeSimScenario.events.length}
+                onClick={() => {
+                  if (simObservation.visual.status === "paused") {
+                    setSimObservation((prev) =>
+                      runtimeObservationReducer(prev, { type: "run-resumed" })
+                    );
+                  }
+                  setSimPlaying(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 hover:bg-accent disabled:opacity-50"
+              >
+                <Play className="size-3" aria-hidden="true" />
+                <span>{t("autofight.simPlay")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={simStepIndex >= activeSimScenario.events.length}
+              onClick={stepSimulation}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 hover:bg-accent disabled:opacity-50"
+            >
+              <SkipForward className="size-3" aria-hidden="true" />
+              <span>{t("autofight.simStep")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => resetSimulation()}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 hover:bg-accent"
+            >
+              <RotateCcw className="size-3" aria-hidden="true" />
+              <span>{t("autofight.simReset")}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Main 3-Pane Body */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
+        {/* Left Workflow & Resource Rail */}
+        {railOpen ? (
+          <aside className="flex max-h-60 w-full shrink-0 flex-col border-b border-border bg-surface-secondary/35 lg:max-h-none lg:w-64 lg:border-r lg:border-b-0">
+            <div className="space-y-2 border-b border-border p-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+                  {t("autofight.workflowSources")}
+                </span>
+                <button
+                  type="button"
+                  aria-label={t("autofight.refreshLocal")}
+                  onClick={() => void refreshLocalList()}
+                  disabled={loadingList}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`size-3.5 ${loadingList ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+
+              <div className="max-h-36 space-y-1 overflow-y-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelection({ source: "sample", id: SAMPLE_WORKFLOW_ID });
+                    setTabsState(createDetailTabsState());
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                    selection.source === "sample"
+                      ? "bg-secondary font-semibold text-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                  }`}
+                >
+                  <Sparkles className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+                  <span className="truncate">{t("autofight.builtinDemo")}</span>
+                </button>
+
+                {uploadedWorkflows.map((item) => (
+                  <button
+                    key={`up:${item.id}`}
+                    type="button"
+                    onClick={() => {
+                      setSelection({ source: "uploaded", id: item.id });
+                      setTabsState(createDetailTabsState());
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                      selection.source === "uploaded" && selection.id === item.id
+                        ? "bg-secondary font-semibold text-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                    }`}
+                  >
+                    <FileCode2 className="size-3.5 shrink-0 text-sky-500" aria-hidden="true" />
+                    <span className="truncate">{item.filename}</span>
+                  </button>
+                ))}
+
+                {localList.map((item) => (
+                  <button
+                    key={`loc:${item.slug}`}
+                    type="button"
+                    onClick={() => void selectLocalWorkflow(item.slug)}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                      selection.source === "local" && selection.id === item.slug
+                        ? "bg-secondary font-semibold text-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                    }`}
+                  >
+                    <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{item.name}</span>
+                  </button>
+                ))}
+
+                {localList.length === 0 ? (
+                  <p className="px-2 py-1 text-[11px] text-muted-foreground">
+                    {localOffline
+                      ? t("autofight.localOfflineHint")
+                      : t("autofight.localEmptyHint")}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+
+            {/* Searchable Resource Index inside Active Workflow */}
+            <div className="flex min-h-0 flex-1 flex-col p-2.5">
+              <input
+                type="search"
+                value={resourceSearch}
+                onChange={(e) => setResourceSearch(e.target.value)}
+                placeholder={t("autofight.filterResources")}
+                aria-label={t("autofight.filterResources")}
+                className="mb-2 h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground"
+              />
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 text-xs">
+                <div>
+                  <div className="mb-1 text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
+                    {t("autofight.sectionStates")} ({filteredStates.length})
+                  </div>
+                  <div className="space-y-0.5">
+                    {filteredStates.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() =>
+                          handleOpenDetail({ kind: "state", id: st.id, name: st.name })
+                        }
+                        className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        <GitBranch className="size-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{st.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1 text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
+                    {t("autofight.sectionActions")} ({filteredActions.length})
+                  </div>
+                  <div className="space-y-0.5">
+                    {filteredActions.map((act) => (
+                      <button
+                        key={act.id}
+                        type="button"
+                        onClick={() =>
+                          handleOpenDetail({ kind: "action", id: act.id, name: act.name })
+                        }
+                        className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        <Zap className="size-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{act.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1 text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
+                    {t("autofight.sectionConditions")} ({filteredConditions.length})
+                  </div>
+                  <div className="space-y-0.5">
+                    {filteredConditions.map((cond) => (
+                      <button
+                        key={cond.id}
+                        type="button"
+                        onClick={() =>
+                          handleOpenDetail({
+                            kind: "condition",
+                            id: cond.id,
+                            name: cond.name,
+                          })
+                        }
+                        className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        <Activity className="size-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{cond.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        ) : null}
+
+        {/* Center Canvas / Events / Diagnostics Surface */}
+        <section className="flex min-h-[340px] min-w-0 flex-1 flex-col">
+          {loadingDoc ? (
+            <div className="flex flex-1 items-center justify-center p-8 text-xs text-muted-foreground">
+              {t("autofight.loadingWorkflow")}
+            </div>
+          ) : centerTab === "diagnostics" || !activeWorkflow ? (
+            <DiagnosticsPanel
+              diagnostics={diagnostics}
+              workflow={activeWorkflow}
+              onOpenDetail={(target) => {
+                handleOpenDetail(target);
+                if (activeWorkflow) setCenterTab("graph");
+              }}
+            />
+          ) : centerTab === "events" ? (
+            <div className="h-full min-h-0 overflow-y-auto p-4">
+              {!effectiveObservation || effectiveObservation.events.length === 0 ? (
+                <div className="flex h-full min-h-40 items-center justify-center text-xs text-muted-foreground">
+                  {t("autofight.noRuntimeEvents")}
+                </div>
+              ) : (
+                <ol className="mx-auto max-w-4xl space-y-1.5 font-mono text-xs">
+                  {effectiveObservation.events.map((item) => (
+                    <li
+                      key={`${item.sequence}:${item.event.type}`}
+                      className="flex items-center gap-3 rounded-lg border border-border bg-surface-secondary/50 px-3 py-2"
+                    >
+                      <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                        #{item.sequence}
+                      </span>
+                      <span className="min-w-0 flex-1 break-all text-foreground">
+                        {describeRuntimeEvent(item.event)}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          ) : (
+            <StateGraph
+              ref={graphRef}
+              workflow={activeWorkflow}
+              direction={direction}
+              runtimeState={effectiveRuntimeState}
+              followActiveState={followActive}
+              onOpenDetail={handleOpenDetail}
+            />
+          )}
+        </section>
+
+        {/* Right Resizable Inspector Dock */}
+        {inspectorOpen && activeWorkflow ? (
+          <DetailDock
+            workflow={activeWorkflow}
+            tabsState={tabsState}
+            onActivate={(key) => setTabsState((prev) => activateDetailTab(prev, key))}
+            onPin={(key) => setTabsState((prev) => pinDetailTab(prev, key))}
+            onClose={(key) => setTabsState((prev) => closeDetailTab(prev, key))}
+            onCollapse={() => setInspectorOpen(false)}
+            onOpenDetail={handleOpenDetail}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+};
+
+export default AutoFightPage;

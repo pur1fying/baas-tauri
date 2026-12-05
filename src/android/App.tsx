@@ -8,6 +8,7 @@ import LoadingPage from "@/pages/LoadingPage";
 import StartupShellHandoff from "@/components/StartupShellHandoff";
 import { androidBackDestination, mobileNavigationPage, normalizePageKey } from "@/shared/PageKey";
 import { PLUGIN_OPEN_EVENT } from "@/shared/Plugins";
+import { AUTOFIGHT_OPEN_EVENT } from "@/store/useAutoFightWorkbenchStore";
 import { useConfigurationWorkspace } from "@/shared/useConfigurationWorkspace";
 import { AboutBaasProvider } from "@/context/AboutBaasProvider";
 import { ProfileActionsProvider, useProfileActions } from "@/context/ProfileActionsProvider";
@@ -51,6 +52,7 @@ const HomePage = React.lazy(loadHomePage);
 const MainLayout = React.lazy(loadMainLayout);
 const SchedulerPage = React.lazy(() => import("@/pages/SchedulerPage"));
 const ConfigurationPage = React.lazy(() => import("@/android/pages/ConfigurationPage"));
+const AutoFightPage = React.lazy(() => import("@/pages/AutoFightPage"));
 const SettingsPage = React.lazy(() => import("@/android/pages/SettingsPage"));
 let homeReadyReported = false;
 const HomeReadyMarker: React.FC<{ onReady: () => void }> = ({ onReady }) => {
@@ -77,7 +79,7 @@ const HomeReadyMarker: React.FC<{ onReady: () => void }> = ({ onReady }) => {
  * Builds a stable key so each profile-specific page instance can preserve its internal state.
  */
 const instanceKeyOf = (page: PageKey, pid?: string) =>
-  page === "home" || page === "scheduler" || page === "configuration"
+  page === "home" || page === "scheduler" || page === "configuration" || page === "autofight"
     ? `${page}:${pid ?? "none"}`
     : page;
 
@@ -127,9 +129,20 @@ export const Main: React.FC<{ onReady?: () => void }> = ({ onReady = ignoreReady
       configuration.select("plugins");
       setActivePage("configuration");
     };
+    const openAutofight = () => {
+      if (!activePid) {
+        setActivePage("home");
+        return;
+      }
+      setActivePage("autofight");
+    };
     if (requestedPage === "plugins") openPlugins();
     window.addEventListener(PLUGIN_OPEN_EVENT, openPlugins);
-    return () => window.removeEventListener(PLUGIN_OPEN_EVENT, openPlugins);
+    window.addEventListener(AUTOFIGHT_OPEN_EVENT, openAutofight);
+    return () => {
+      window.removeEventListener(PLUGIN_OPEN_EVENT, openPlugins);
+      window.removeEventListener(AUTOFIGHT_OPEN_EVENT, openAutofight);
+    };
   }, [activePid, configuration.search, configuration.select, requestedPage]);
   const currentKey = instanceKeyOf(activePage, activePid);
   const [seenKeys, setSeenKeys] = useState<string[]>([]);
@@ -208,6 +221,8 @@ export const Main: React.FC<{ onReady?: () => void }> = ({ onReady = ignoreReady
           return <SchedulerPage profileId={pid} />;
         case "configuration":
           return <ConfigurationPage profileId={pid} setActivePage={setActivePage} />;
+        case "autofight":
+          return <AutoFightPage profileId={pid} />;
         case "settings":
           return <SettingsPage />;
         default:
