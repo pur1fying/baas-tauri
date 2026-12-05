@@ -803,7 +803,7 @@ impl<E: GitExecutor> RepoManager<E> {
                 "Git CLI backend selected, but system git is unavailable".to_string(),
             ));
         }
-        let branch = repository_branch(options.kind)?;
+        let branch = repository_branch(options.kind, options.channel)?;
         let mut last_error: Option<UpdaterError> = None;
         let probe_urls = expected_urls
             .iter()
@@ -990,15 +990,43 @@ pub fn repository_urls(kind: RepositoryKind, channel: UpdateChannel) -> Vec<Stri
         .collect()
 }
 
-/// Returns the branch name for a repository on the current platform.
-pub fn repository_branch(kind: RepositoryKind) -> UpdaterResult<String> {
+/// Returns the canonical desktop directory for the `BAAS_Cpp` prebuild repository.
+pub fn desktop_cpp_dir(root: &Path) -> PathBuf {
+    root.join("environment").join("baas_cpp")
+}
+
+/// Returns the legacy desktop directory used when only the OCR server prebuild existed.
+pub fn legacy_desktop_cpp_dir(root: &Path) -> PathBuf {
+    root.join("core")
+        .join("ocr")
+        .join("baas_ocr_client")
+        .join("bin")
+}
+
+/// Returns the branch name for a repository on the current platform and update channel.
+pub fn repository_branch(kind: RepositoryKind, channel: UpdateChannel) -> UpdaterResult<String> {
     match kind {
         RepositoryKind::Main => Ok(DEFAULT_BRANCH.to_string()),
-        RepositoryKind::Cpp => cpp_branch_for(std::env::consts::OS, std::env::consts::ARCH),
+        RepositoryKind::Cpp => {
+            cpp_branch_for_channel(std::env::consts::OS, std::env::consts::ARCH, channel)
+        }
     }
 }
 
-/// Maps OS and architecture to the Cpp prebuild branch.
+/// Maps OS, architecture, and update channel to the Cpp prebuild branch.
+pub fn cpp_branch_for_channel(
+    os: &str,
+    arch: &str,
+    channel: UpdateChannel,
+) -> UpdaterResult<String> {
+    let base = cpp_branch_for(os, arch)?;
+    Ok(match channel {
+        UpdateChannel::Stable => base,
+        UpdateChannel::Dev => format!("{base}-dev"),
+    })
+}
+
+/// Maps OS and architecture to the base Cpp prebuild branch.
 pub fn cpp_branch_for(os: &str, arch: &str) -> UpdaterResult<String> {
     match (os, arch) {
         ("windows", "x86_64" | "amd64") => Ok("windows-x64".to_string()),
@@ -1440,17 +1468,25 @@ fn clear_readonly(target: &Path, metadata: fs::Metadata) {
     }
 }
 
+/// Releases lingering Git or BAAS C++ binary file locks inside `target`.
+pub fn release_target_locks(target: &Path) {
+    release_repository_locks(target);
+}
+
 /// Handles the release repository locks workflow.
 #[cfg(target_os = "windows")]
 fn release_repository_locks(target: &Path) {
     let script = r#"
 $target = [System.IO.Path]::GetFullPath($args[0]).ToLowerInvariant()
-$names = @('git.exe', 'git-remote-http.exe', 'git-remote-https.exe', 'ssh.exe')
+$gitNames = @('git.exe', 'git-remote-http.exe', 'git-remote-https.exe', 'ssh.exe')
+$cppNames = @('baas_app.exe', 'baas_ocr_server.exe', 'baas_workflow_check.exe')
 Get-CimInstance Win32_Process |
   Where-Object {
-    $_.CommandLine -and
-    $names -contains $_.Name.ToLowerInvariant() -and
-    $_.CommandLine.ToLowerInvariant().Contains($target)
+    $name = if ($_.Name) { $_.Name.ToLowerInvariant() } else { '' }
+    $cmd = if ($_.CommandLine) { $_.CommandLine.ToLowerInvariant() } else { '' }
+    $exe = if ($_.ExecutablePath) { $_.ExecutablePath.ToLowerInvariant() } else { '' }
+    ($gitNames -contains $name -and $cmd.Contains($target)) -or
+    ($cppNames -contains $name -and ($exe.StartsWith($target) -or $cmd.Contains($target)))
   } |
   ForEach-Object {
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
@@ -1734,6 +1770,26 @@ mod tests {
         assert_eq!(cpp_branch_for("linux", "x86_64").unwrap(), "linux-x64");
         assert_eq!(cpp_branch_for("macos", "aarch64").unwrap(), "macos-arm64");
         assert!(cpp_branch_for("windows", "aarch64").is_err());
+        assert_eq!(
+            cpp_branch_for_channel("windows", "x86_64", UpdateChannel::Stable).unwrap(),
+            "windows-x64"
+        );
+        assert_eq!(
+            cpp_branch_for_channel("windows", "x86_64", UpdateChannel::Dev).unwrap(),
+            "windows-x64-dev"
+        );
+        assert_eq!(
+            cpp_branch_for_channel("linux", "x86_64", UpdateChannel::Dev).unwrap(),
+            "linux-x64-dev"
+        );
+        assert_eq!(
+            cpp_branch_for_channel("macos", "aarch64", UpdateChannel::Dev).unwrap(),
+            "macos-arm64-dev"
+        );
+        assert_eq!(
+            desktop_cpp_dir(Path::new("/baas")),
+            PathBuf::from("/baas/environment/baas_cpp")
+        );
     }
 
     #[test]

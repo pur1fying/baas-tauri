@@ -17,7 +17,11 @@ use baas_updater::{
         launch_backend_shm_command, validate_backend_shm_support, HttpSourceProbe,
     },
     legacy_ui::{self, LegacyAppearance},
-    repo::{repository_branch, repository_urls, SourceSelector},
+    mirrorc::supports_mirror_package,
+    repo::{
+        desktop_cpp_dir, legacy_desktop_cpp_dir, repository_branch, repository_urls,
+        SourceSelector,
+    },
     GitBackend, RepositoryKind, UpdateChannel, WorkflowOptions,
 };
 use chrono::Utc;
@@ -134,6 +138,10 @@ pub struct UpdaterVersionCheckRequest {
 pub struct UpdaterVersionCheckReport {
     pub local: Option<String>,
     pub remote: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpp_local: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpp_remote: Option<String>,
     pub update_available: bool,
     pub channel: String,
     pub method: String,
@@ -1093,17 +1101,32 @@ pub fn updater_check_version(
     let channel =
         parse_requested_channel(request.channel.as_deref(), manager.config.general.channel)?;
     let local = desktop_local_main_sha(&manager.config);
+    let cpp_local = desktop_local_cpp_sha(&manager.config);
     let preferred_method = normalized_sha_method(&manager.config.general.get_remote_sha_method);
-    let (method, remote) = if channel == UpdateChannel::Stable &&
-        (!mirrorc_credentials::load(&mirrorc_dir(&app)?)?.is_empty() || preferred_method == "mirrorc") {
+    let has_mirrorc_cdk = !mirrorc_credentials::load(&mirrorc_dir(&app)?)?.is_empty();
+    let use_mirror_main = channel == UpdateChannel::Stable
+        && (has_mirrorc_cdk || preferred_method == "mirrorc");
+    let (method, remote) = if use_mirror_main {
         ("mirrorc".to_string(), crate::mirrorc_validation::remote_version(channel)?)
     } else {
         desktop_first_remote_sha(channel, &preferred_method)?
     };
+    let cpp_remote = desktop_first_cpp_remote_sha(
+        channel,
+        &preferred_method,
+        has_mirrorc_cdk || preferred_method == "mirrorc",
+    )
+    .ok();
+    let main_outdated = local.as_deref() != Some(remote.as_str());
+    let cpp_outdated = cpp_remote
+        .as_deref()
+        .is_some_and(|remote_cpp| cpp_local.as_deref() != Some(remote_cpp));
     Ok(UpdaterVersionCheckReport {
-        update_available: local.as_deref() != Some(remote.as_str()),
+        update_available: main_outdated || cpp_outdated,
         local,
         remote: Some(remote),
+        cpp_local,
+        cpp_remote,
         channel: channel.as_str().to_string(),
         method,
     })
@@ -1127,7 +1150,8 @@ pub async fn updater_test_sha_methods(
     let channel =
         parse_requested_channel(request.channel.as_deref(), manager.config.general.channel)?;
     let timeout = sha_test_timeout(request.timeout);
-    let branch = repository_branch(RepositoryKind::Main).map_err(|error| error.message())?;
+    let branch =
+        repository_branch(RepositoryKind::Main, channel).map_err(|error| error.message())?;
     let mut tasks = JoinSet::new();
     for (order, (name, url)) in sha_method_sources(channel).into_iter().enumerate() {
         let branch = branch.clone();
@@ -1156,7 +1180,8 @@ pub async fn updater_test_sha_method(
     let channel =
         parse_requested_channel(request.channel.as_deref(), manager.config.general.channel)?;
     let timeout = sha_test_timeout(request.timeout);
-    let branch = repository_branch(RepositoryKind::Main).map_err(|error| error.message())?;
+    let branch =
+        repository_branch(RepositoryKind::Main, channel).map_err(|error| error.message())?;
     let name = request.method.trim().to_string();
     let (order, url) = sha_method_sources(channel)
         .into_iter()
@@ -1456,13 +1481,61 @@ fn desktop_local_main_sha(config: &UpdaterConfig) -> Option<String> {
     git_rev_parse_head(&root).ok()
 }
 
+/// Handles the desktop local cpp sha workflow.
+fn desktop_local_cpp_sha(config: &UpdaterConfig) -> Option<String> {
+    let configured = config.general.current_baas_cpp_sha.trim();
+    if !configured.is_empty() {
+        return Some(configured.to_string());
+    }
+    let root = PathBuf::from(config.paths.baas_root_path.trim());
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    for candidate in [desktop_cpp_dir(&root), legacy_desktop_cpp_dir(&root)] {
+        if candidate.join(".git").exists() {
+            if let Ok(sha) = git_rev_parse_head(&candidate) {
+                return Some(sha);
+            }
+        }
+    }
+    None
+}
+
 /// Handles the desktop first remote sha workflow.
 fn desktop_first_remote_sha(
     channel: UpdateChannel,
     preferred_method: &str,
 ) -> Result<(String, String), String> {
-    let branch = repository_branch(RepositoryKind::Main).map_err(|error| error.message())?;
+    let branch =
+        repository_branch(RepositoryKind::Main, channel).map_err(|error| error.message())?;
     let methods = sha_method_sources(channel);
+    first_git_remote_sha(&methods, preferred_method, &branch)
+}
+
+/// Resolves the remote version/SHA for the desktop `BAAS_Cpp` repository.
+fn desktop_first_cpp_remote_sha(
+    channel: UpdateChannel,
+    preferred_method: &str,
+    prefer_mirrorc: bool,
+) -> Result<String, String> {
+    if prefer_mirrorc && supports_mirror_package(RepositoryKind::Cpp, channel) {
+        if let Ok(version) =
+            crate::mirrorc_validation::remote_repo_version(RepositoryKind::Cpp, channel)
+        {
+            return Ok(version);
+        }
+    }
+    let branch =
+        repository_branch(RepositoryKind::Cpp, channel).map_err(|error| error.message())?;
+    let methods = repository_sha_method_sources(RepositoryKind::Cpp, channel);
+    first_git_remote_sha(&methods, preferred_method, &branch).map(|(_, sha)| sha)
+}
+
+fn first_git_remote_sha(
+    methods: &[(String, Option<String>)],
+    preferred_method: &str,
+    branch: &str,
+) -> Result<(String, String), String> {
     let mut ordered = Vec::new();
     if methods
         .iter()
@@ -1470,7 +1543,7 @@ fn desktop_first_remote_sha(
     {
         ordered.push(preferred_method.to_string());
     }
-    for (name, url) in &methods {
+    for (name, url) in methods {
         if url.is_some() && !ordered.iter().any(|item| item == name) {
             ordered.push(name.clone());
         }
@@ -1481,7 +1554,7 @@ fn desktop_first_remote_sha(
         let Some((_, Some(url))) = methods.iter().find(|(name, _)| name == &method) else {
             continue;
         };
-        match git_ls_remote_with_timeout(url, &branch, Duration::from_secs(15)) {
+        match git_ls_remote_with_timeout(url, branch, Duration::from_secs(15)) {
             Ok(sha) => return Ok((method, sha)),
             Err(error) => last_error = Some(error),
         }
@@ -1551,7 +1624,14 @@ async fn run_sha_probe(
 
 /// Handles the sha method sources workflow.
 fn sha_method_sources(channel: UpdateChannel) -> Vec<(String, Option<String>)> {
-    let urls = repository_urls(RepositoryKind::Main, channel);
+    repository_sha_method_sources(RepositoryKind::Main, channel)
+}
+
+fn repository_sha_method_sources(
+    kind: RepositoryKind,
+    channel: UpdateChannel,
+) -> Vec<(String, Option<String>)> {
+    let urls = repository_urls(kind, channel);
     vec![
         ("github".to_string(), urls.first().cloned()),
         ("mirrorc".to_string(), None),
@@ -2292,9 +2372,11 @@ fn kill_backend_pid(pid: u32) -> Result<(), String> {
 fn kill_backend_pid(pid: u32) -> Result<(), String> {
     let script = format!(
         "if ps -p {pid} -o command= | grep -F 'main.service.py' >/dev/null 2>&1; then \
-             kill -TERM {pid} >/dev/null 2>&1 || true; \
+             children=$(pgrep -P {pid} 2>/dev/null || true); \
+             kill -TERM {pid} $children >/dev/null 2>&1 || true; \
              sleep 1; \
-             kill -KILL {pid} >/dev/null 2>&1 || true; \
+             remaining=$(pgrep -P {pid} 2>/dev/null || true); \
+             kill -KILL {pid} $children $remaining >/dev/null 2>&1 || true; \
          fi"
     );
     Command::new("sh")

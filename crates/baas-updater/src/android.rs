@@ -708,7 +708,10 @@ fn sync_android_repository(
     output: &(dyn OutputSink + Send + Sync),
 ) -> UpdaterResult<AndroidRepositoryOutcome> {
     let root = config.baas_root();
-    let target_dir = android_repository_target(&root, kind);
+    let target_dir = android_repository_target(&root, kind)?;
+    if kind == RepositoryKind::Cpp {
+        migrate_legacy_android_cpp_dir(&root, &target_dir)?;
+    }
     let target_is_repo = is_git_repository(&target_dir);
     let local_sha = if target_is_repo {
         android_repository_local_sha(&root, kind).ok()
@@ -769,6 +772,9 @@ fn sync_android_repository(
                                 source_url
                             ),
                         );
+                        if kind == RepositoryKind::Cpp && target_dir.is_dir() {
+                            write_android_ocr_marker(&target_dir, &remote_sha)?;
+                        }
                         selector.mark_succeeded(&source_url)?;
                         return Ok(AndroidRepositoryOutcome {
                             status: UpdateStatus::Skipped,
@@ -805,6 +811,9 @@ fn sync_android_repository(
         );
         match sync_git2_worktree(&source_url, &branch, &target_dir, output) {
             Ok((status, sha)) => {
+                if kind == RepositoryKind::Cpp {
+                    write_android_ocr_marker(&target_dir, &sha)?;
+                }
                 selector.mark_succeeded(&source_url)?;
                 return Ok(AndroidRepositoryOutcome {
                     status,
@@ -849,16 +858,72 @@ fn should_probe_android_remote_for_skip(target_is_repo: bool, recorded_sha: &str
     target_is_repo || !recorded_sha.is_empty()
 }
 
+const ANDROID_OCR_MARKER: &str = ".baas-ocr-prebuild-sha";
+
 /// Handles the android repository target workflow.
-fn android_repository_target(root: &Path, kind: RepositoryKind) -> PathBuf {
+fn android_repository_target(root: &Path, kind: RepositoryKind) -> UpdaterResult<PathBuf> {
+    android_repository_target_for_arch(root, kind, std::env::consts::ARCH)
+}
+
+fn android_repository_target_for_arch(
+    root: &Path,
+    kind: RepositoryKind,
+    arch: &str,
+) -> UpdaterResult<PathBuf> {
     match kind {
-        RepositoryKind::Main => root.to_path_buf(),
-        RepositoryKind::Cpp => root
-            .join("core")
-            .join("ocr")
-            .join("baas_ocr_client")
-            .join("bin"),
+        RepositoryKind::Main => Ok(root.to_path_buf()),
+        RepositoryKind::Cpp => {
+            let branch = android_cpp_branch_for(arch)?;
+            Ok(root
+                .join("core")
+                .join("ocr")
+                .join("baas_ocr_client")
+                .join("bin-android")
+                .join(branch))
+        }
     }
+}
+
+fn migrate_legacy_android_cpp_dir(root: &Path, target_dir: &Path) -> UpdaterResult<()> {
+    let legacy = root
+        .join("core")
+        .join("ocr")
+        .join("baas_ocr_client")
+        .join("bin");
+    if target_dir.exists() || !legacy.join(".git").is_dir() {
+        return Ok(());
+    }
+    if legacy
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Ok(());
+    }
+    if let Some(parent) = target_dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(&legacy, target_dir).or_else(|_| {
+        copy_dir_contents(&legacy, target_dir)?;
+        fs::remove_dir_all(&legacy).map_err(UpdaterError::from)
+    })
+}
+
+fn write_android_ocr_marker(target_dir: &Path, sha: &str) -> UpdaterResult<()> {
+    let trimmed = sha.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let marker = target_dir.join(ANDROID_OCR_MARKER);
+    if marker
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(UpdaterError::Config(
+            "Android OCR prebuild marker must not be a symbolic link".to_string(),
+        ));
+    }
+    fs::write(marker, format!("{trimmed}\n"))?;
+    Ok(())
 }
 
 /// Handles the android repository branch workflow.
@@ -874,7 +939,7 @@ fn android_repository_branch(
 
 /// Returns the local Android repository HEAD SHA using git2.
 pub fn android_repository_local_sha(root: &Path, kind: RepositoryKind) -> UpdaterResult<String> {
-    let target = android_repository_target(root, kind);
+    let target = android_repository_target(root, kind)?;
     let repo = Repository::open(target)?;
     head_sha(&repo)
 }
@@ -1368,13 +1433,31 @@ mod tests {
     #[test]
     fn android_targets_keep_main_repo_at_root() {
         let root = Path::new("/data/user/0/io.github.kiramei.baas_tauri/files");
-        assert_eq!(android_repository_target(root, RepositoryKind::Main), root);
         assert_eq!(
-            android_repository_target(root, RepositoryKind::Cpp),
+            android_repository_target_for_arch(root, RepositoryKind::Main, "aarch64").unwrap(),
+            root
+        );
+        assert_eq!(
+            android_repository_target_for_arch(root, RepositoryKind::Cpp, "aarch64").unwrap(),
             root.join("core")
                 .join("ocr")
                 .join("baas_ocr_client")
-                .join("bin")
+                .join("bin-android")
+                .join("android-arm64-v8a")
+        );
+        assert_eq!(
+            android_repository_target_for_arch(root, RepositoryKind::Cpp, "x86_64").unwrap(),
+            root.join("core")
+                .join("ocr")
+                .join("baas_ocr_client")
+                .join("bin-android")
+                .join("android-x86_64")
+        );
+        let temp = tempfile::tempdir().unwrap();
+        write_android_ocr_marker(temp.path(), "0123456789abcdef").unwrap();
+        assert_eq!(
+            fs::read_to_string(temp.path().join(ANDROID_OCR_MARKER)).unwrap(),
+            "0123456789abcdef\n"
         );
     }
 

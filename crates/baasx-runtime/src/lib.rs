@@ -12,7 +12,7 @@ use baas_updater::{
     UpdateChannel, UpdaterError, UpdaterResult, WorkflowOptions,
     config::{BackendTransport, ConfigManager, UpdaterConfig},
     environ::{launch_backend_pipe_command, requirements_lock_path, runtime_python, uv_executable},
-    repo::cpp_branch_for,
+    repo::{cpp_branch_for, desktop_cpp_dir, legacy_desktop_cpp_dir},
     workflow::{new_workflow_cleanup_state, run_terminal_workflow_flow},
 };
 pub use cli::run_cli;
@@ -108,15 +108,31 @@ pub fn normalize_root(root: &Path) -> UpdaterResult<PathBuf> {
 }
 
 fn cpp_dir(root: &Path) -> PathBuf {
-    root.join("core/ocr/baas_ocr_client/bin")
+    let preferred = desktop_cpp_dir(root);
+    let legacy = legacy_desktop_cpp_dir(root);
+    if !preferred.exists() && legacy.is_dir() {
+        return legacy;
+    }
+    preferred
 }
 
 fn cpp_program(root: &Path) -> PathBuf {
-    cpp_dir(root).join(if cfg!(windows) {
+    let exe = if cfg!(windows) {
         "BAAS_ocr_server.exe"
     } else {
         "BAAS_ocr_server"
-    })
+    };
+    let preferred = desktop_cpp_dir(root);
+    for candidate in [
+        preferred.join("bin").join(exe),
+        preferred.join(exe),
+        legacy_desktop_cpp_dir(root).join(exe),
+    ] {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    preferred.join(exe)
 }
 
 fn private_config(root: &Path, channel: UpdateChannel) -> UpdaterConfig {
@@ -195,6 +211,8 @@ fn validate_anchors(root: &Path) -> UpdaterResult<()> {
         "tmp",
         "toolkit",
         ".venv",
+        "environment",
+        "environment/baas_cpp",
         "core",
         "core/ocr",
         "core/ocr/baas_ocr_client",

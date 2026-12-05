@@ -158,7 +158,7 @@ fn check_with(
                 .latest_version_name
                 .ok_or_else(|| UpdaterError::MirrorC("MirrorC response missing version".into()))?
         } else {
-            remote(&urls[0], &repository_branch(kind)?)?
+            remote(&urls[0], &repository_branch(kind, state.channel)?)?
         };
         if cancelled.load(Ordering::Relaxed) {
             return Err(UpdaterError::Cancelled);
@@ -280,7 +280,7 @@ mod tests {
                 })
             },
         );
-        let ocr_branch = repository_branch(RepositoryKind::Cpp);
+        let ocr_branch = repository_branch(RepositoryKind::Cpp, channel);
         if let Err(error) = &ocr_branch {
             assert_eq!(checked.unwrap_err(), *error);
         } else {

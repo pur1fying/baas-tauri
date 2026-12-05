@@ -427,10 +427,38 @@ pub struct MirrorUpdateRequest<'a> {
     pub target_dir: &'a Path,
 }
 
-/// Only the upstream stable repository is published as a BAAS backend on MirrorChyan.
-/// BAAS_Cpp is a separate release product, not the platform-specific OCR prebuild checkout.
+/// Stable `BAAS_repo` (all platforms) and stable Windows x64 `BAAS_Cpp` packages
+/// are published on MirrorChyan.
 pub fn supports_mirror_package(kind: RepositoryKind, channel: UpdateChannel) -> bool {
-    kind == RepositoryKind::Main && channel == UpdateChannel::Stable
+    supports_mirror_package_for_platform(
+        kind,
+        channel,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+/// Platform-parameterized check for MirrorChyan package availability.
+pub fn supports_mirror_package_for_platform(
+    kind: RepositoryKind,
+    channel: UpdateChannel,
+    os: &str,
+    arch: &str,
+) -> bool {
+    channel == UpdateChannel::Stable
+        && match kind {
+            RepositoryKind::Main => true,
+            RepositoryKind::Cpp => os == "windows" && matches!(arch, "x86_64" | "amd64"),
+        }
+}
+
+/// Returns the MirrorChyan resource identifier (`rid`) for a repository kind.
+pub fn mirrorc_resource_id(kind: RepositoryKind, use_cuda: bool) -> &'static str {
+    match (kind, use_cuda) {
+        (RepositoryKind::Main, _) => "BAAS_repo",
+        (RepositoryKind::Cpp, true) => "BAAS_Cpp_cuda",
+        (RepositoryKind::Cpp, false) => "BAAS_Cpp",
+    }
 }
 
 fn redact_cdk(text: &str, cdk: &str) -> String {
@@ -446,17 +474,66 @@ pub fn mirrorc_latest_url(
     current_version: &str,
     cdk: &str,
 ) -> UpdaterResult<String> {
-    if !supports_mirror_package(kind, channel) {
-        return Err(UpdaterError::MirrorC("MirrorChyan only publishes the stable BAAS backend. Use Git for development or OCR packages.".into()));
+    mirrorc_latest_url_for_platform(
+        kind,
+        channel,
+        current_version,
+        cdk,
+        false,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+/// Builds the official resource URL with optional CUDA variant selection for `BAAS_Cpp`.
+pub fn mirrorc_latest_url_with_cuda(
+    kind: RepositoryKind,
+    channel: UpdateChannel,
+    current_version: &str,
+    cdk: &str,
+    use_cuda: bool,
+) -> UpdaterResult<String> {
+    mirrorc_latest_url_for_platform(
+        kind,
+        channel,
+        current_version,
+        cdk,
+        use_cuda,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+/// Platform-parameterized MirrorChyan `latest` endpoint builder.
+pub fn mirrorc_latest_url_for_platform(
+    kind: RepositoryKind,
+    channel: UpdateChannel,
+    current_version: &str,
+    cdk: &str,
+    use_cuda: bool,
+    os: &str,
+    arch: &str,
+) -> UpdaterResult<String> {
+    if !supports_mirror_package_for_platform(kind, channel, os, arch) {
+        return Err(UpdaterError::MirrorC(
+            "MirrorChyan only publishes stable BAAS backend and Windows x64 BAAS_Cpp packages. Use Git for development or other platforms.".into(),
+        ));
     }
+    let rid = mirrorc_resource_id(kind, use_cuda);
     let mut url =
-        url::Url::parse(&format!("{MIRRORC_BASE_URL}/BAAS_repo/latest")).expect("MirrorC base URL");
-    url.query_pairs_mut()
-        .append_pair("channel", "stable")
-        .append_pair("current_version", current_version)
-        .append_pair("user_agent", USER_AGENT);
-    if !cdk.trim().is_empty() {
-        url.query_pairs_mut().append_pair("cdk", cdk.trim());
+        url::Url::parse(&format!("{MIRRORC_BASE_URL}/{rid}/latest")).expect("MirrorC base URL");
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("channel", "stable")
+            .append_pair("current_version", current_version);
+        if kind == RepositoryKind::Cpp {
+            pairs.append_pair("os", "windows").append_pair("arch", "x64");
+        }
+        pairs.append_pair("user_agent", USER_AGENT);
+        if !cdk.trim().is_empty() {
+            pairs.append_pair("cdk", cdk.trim());
+        }
     }
     Ok(url.into())
 }
@@ -771,7 +848,8 @@ fn is_local_path(relative: &Path) -> bool {
                 | "toolkit"
                 | "tmp"
         )
-    ) || relative.starts_with("core/ocr/baas_ocr_client/bin")
+    ) || relative.starts_with("environment/baas_cpp")
+        || relative.starts_with("core/ocr/baas_ocr_client/bin")
 }
 
 fn checked_destination(root: &Path, relative: &Path) -> UpdaterResult<PathBuf> {
@@ -1023,7 +1101,60 @@ mod tests {
         assert_eq!(params["channel"], "stable");
         assert!(!redact_cdk(url.as_str(), cdk).contains("fixture"));
         assert!(mirrorc_latest_url(RepositoryKind::Main, UpdateChannel::Dev, "", cdk).is_err());
-        assert!(mirrorc_latest_url(RepositoryKind::Cpp, UpdateChannel::Stable, "", cdk).is_err());
+        assert!(
+            mirrorc_latest_url_for_platform(
+                RepositoryKind::Cpp,
+                UpdateChannel::Dev,
+                "",
+                cdk,
+                false,
+                "windows",
+                "x86_64"
+            )
+            .is_err()
+        );
+        assert!(
+            mirrorc_latest_url_for_platform(
+                RepositoryKind::Cpp,
+                UpdateChannel::Stable,
+                "",
+                cdk,
+                false,
+                "linux",
+                "x86_64"
+            )
+            .is_err()
+        );
+        let cpp_url: url::Url = mirrorc_latest_url_for_platform(
+            RepositoryKind::Cpp,
+            UpdateChannel::Stable,
+            "v1.0.0",
+            cdk,
+            false,
+            "windows",
+            "x86_64",
+        )
+        .unwrap()
+        .parse()
+        .unwrap();
+        assert!(cpp_url.path().ends_with("/BAAS_Cpp/latest"));
+        let cpp_params: std::collections::HashMap<_, _> = cpp_url.query_pairs().collect();
+        assert_eq!(cpp_params["os"], "windows");
+        assert_eq!(cpp_params["arch"], "x64");
+        assert_eq!(cpp_params["cdk"], cdk);
+        let cpp_cuda_url = mirrorc_latest_url_for_platform(
+            RepositoryKind::Cpp,
+            UpdateChannel::Stable,
+            "v1.0.0",
+            cdk,
+            true,
+            "windows",
+            "x86_64",
+        )
+        .unwrap();
+        assert!(cpp_cuda_url.contains("/BAAS_Cpp_cuda/latest"));
+        assert!(is_local_path(Path::new("environment/baas_cpp/bin/BAAS_APP.exe")));
+        assert!(is_local_path(Path::new("core/ocr/baas_ocr_client/bin/BAAS_ocr_server.exe")));
         assert!(
             !mirrorc_latest_url(RepositoryKind::Main, UpdateChannel::Stable, "", "")
                 .unwrap()

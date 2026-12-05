@@ -3016,6 +3016,9 @@ fn updater_check_version_blocking(
     let local = read_setup_value(&setup_path, "current_baas_sha")
         .filter(|value| !value.trim().is_empty())
         .or_else(|| android_repository_local_sha(&root, RepositoryKind::Main).ok());
+    let cpp_local = read_setup_value(&setup_path, "current_baas_cpp_sha")
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| android_repository_local_sha(&root, RepositoryKind::Cpp).ok());
     let preferred_method = normalize_android_sha_method(
         &read_setup_value(&setup_path, "get_remote_sha_method").unwrap_or_default(),
     );
@@ -3026,10 +3029,24 @@ fn updater_check_version_blocking(
     } else {
         android_first_remote_sha(&root, channel, &preferred_method, deadline)?
     };
+    let cpp_remote = android_first_repository_remote_sha(
+        &root,
+        RepositoryKind::Cpp,
+        channel,
+        &preferred_method,
+        deadline,
+    )
+    .ok();
+    let main_outdated = local.as_deref() != Some(remote.as_str());
+    let cpp_outdated = cpp_remote
+        .as_deref()
+        .is_some_and(|remote_cpp| cpp_local.as_deref() != Some(remote_cpp));
     Ok(json!({
         "local": local,
         "remote": remote,
-        "updateAvailable": local.as_deref() != Some(remote.as_str()),
+        "cppLocal": cpp_local,
+        "cppRemote": cpp_remote,
+        "updateAvailable": main_outdated || cpp_outdated,
         "channel": channel.as_str(),
         "method": method
     }))
@@ -3304,7 +3321,23 @@ fn android_first_remote_sha(
     preferred_method: &str,
     deadline: QueryDeadline,
 ) -> Result<(String, String), String> {
-    let methods = android_sha_method_sources(channel);
+    android_first_repository_remote_sha(
+        root,
+        RepositoryKind::Main,
+        channel,
+        preferred_method,
+        deadline,
+    )
+}
+
+fn android_first_repository_remote_sha(
+    root: &Path,
+    kind: RepositoryKind,
+    channel: UpdateChannel,
+    preferred_method: &str,
+    deadline: QueryDeadline,
+) -> Result<(String, String), String> {
+    let methods = android_repository_sha_method_sources(kind, channel);
     let mut ordered = Vec::new();
     if methods
         .iter()
@@ -3324,7 +3357,7 @@ fn android_first_remote_sha(
             continue;
         };
         deadline.remaining()?;
-        match android_repository_remote_sha(root, RepositoryKind::Main, channel, url) {
+        match android_repository_remote_sha(root, kind, channel, url) {
             Ok(sha) => return Ok((method, sha)),
             Err(error) => last_error = Some(error.message()),
         }
@@ -3395,7 +3428,14 @@ async fn run_android_sha_probe(
 
 /// Handles the android sha method sources workflow.
 fn android_sha_method_sources(channel: UpdateChannel) -> Vec<(String, Option<String>)> {
-    let urls = repository_urls(RepositoryKind::Main, channel);
+    android_repository_sha_method_sources(RepositoryKind::Main, channel)
+}
+
+fn android_repository_sha_method_sources(
+    kind: RepositoryKind,
+    channel: UpdateChannel,
+) -> Vec<(String, Option<String>)> {
+    let urls = repository_urls(kind, channel);
     vec![
         ("github".to_string(), urls.first().cloned()),
         ("mirrorc".to_string(), None),

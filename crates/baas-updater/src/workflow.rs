@@ -18,7 +18,8 @@ use crate::{
     mirrorc::{MirrorCClient, MirrorUpdateRequest, ReqwestMirrorHttp, supports_mirror_package},
     repo::{
         GitExecutor, GitHttpSourceProbe, GitSourceProbe, GitUpdateGuard, RealGitExecutor,
-        RepoManager, RepoSyncOptions,
+        RepoManager, RepoSyncOptions, desktop_cpp_dir, legacy_desktop_cpp_dir,
+        release_target_locks,
     },
 };
 use baas_term::{
@@ -157,10 +158,14 @@ impl WorkflowServices for RealWorkflowServices {
         output: &(dyn OutputSink + Send + Sync),
     ) -> UpdaterResult<RepositoryOutcome> {
         if use_mirrorc(config, kind) {
-            let current_version = if target_dir.join("main.service.py").is_file() {
-                config.general.current_baas_sha.as_str()
-            } else {
-                ""
+            let current_version = match kind {
+                RepositoryKind::Main if target_dir.join("main.service.py").is_file() => {
+                    config.general.current_baas_sha.as_str()
+                }
+                RepositoryKind::Cpp if has_cpp_payload(target_dir) => {
+                    config.general.current_baas_cpp_sha.as_str()
+                }
+                _ => "",
             };
             let mirror = MirrorCClient::new(ReqwestMirrorHttp);
             let result = mirror.update(
@@ -264,6 +269,55 @@ fn use_mirrorc(config: &UpdaterConfig, kind: RepositoryKind) -> bool {
         && supports_mirror_package(kind, config.general.channel)
 }
 
+fn has_cpp_payload(dir: &Path) -> bool {
+    let ocr_name = if cfg!(windows) {
+        "BAAS_ocr_server.exe"
+    } else {
+        "BAAS_ocr_server"
+    };
+    let app_name = if cfg!(windows) {
+        "BAAS_APP.exe"
+    } else {
+        "BAAS_APP"
+    };
+    dir.join(ocr_name).is_file()
+        || dir.join("bin").join(ocr_name).is_file()
+        || dir.join(app_name).is_file()
+        || dir.join("bin").join(app_name).is_file()
+}
+
+/// Migrates an existing legacy `core/ocr/baas_ocr_client/bin` checkout to the
+/// canonical real directory `environment/baas_cpp` without creating symlinks.
+fn migrate_legacy_desktop_cpp_dir(root: &Path) -> UpdaterResult<bool> {
+    if root.as_os_str().is_empty() {
+        return Ok(false);
+    }
+    let env_dir = root.join("environment");
+    let final_dir = desktop_cpp_dir(root);
+    let legacy_dir = legacy_desktop_cpp_dir(root);
+    for candidate in [&env_dir, &final_dir, &legacy_dir] {
+        if candidate
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return Err(UpdaterError::Config(format!(
+                "refusing to migrate Cpp directory across symbolic link: {}",
+                candidate.display()
+            )));
+        }
+    }
+    if final_dir.exists() || !legacy_dir.is_dir() {
+        return Ok(false);
+    }
+    if fs::read_dir(&legacy_dir)?.next().is_none() {
+        return Ok(false);
+    }
+    release_target_locks(&legacy_dir);
+    move_dir_contents(&legacy_dir, &final_dir)?;
+    let _ = fs::remove_dir(&legacy_dir);
+    Ok(true)
+}
+
 /// Handles the repository job workflow.
 fn repository_job(config: &UpdaterConfig, kind: RepositoryKind) -> RepositoryJob {
     let root = config.baas_root();
@@ -294,11 +348,7 @@ fn repository_job(config: &UpdaterConfig, kind: RepositoryKind) -> RepositoryJob
             }
         }
         RepositoryKind::Cpp => {
-            let final_dir = root
-                .join("core")
-                .join("ocr")
-                .join("baas_ocr_client")
-                .join("bin");
+            let final_dir = desktop_cpp_dir(&root);
             if using_mirrorc || final_dir.join(".git").exists() {
                 RepositoryJob {
                     target_dir: final_dir.clone(),
@@ -352,6 +402,7 @@ fn finalize_job(job: &RepositoryJob) -> UpdaterResult<()> {
     if !job.needs_move {
         return Ok(());
     }
+    release_target_locks(&job.final_dir);
     move_dir_contents(&job.target_dir, &job.final_dir)
 }
 
@@ -909,15 +960,23 @@ fn terminal_config_task(
         fs::create_dir_all(&ranking_dir).map_err(|error| error.to_string())?;
 
         spinner.set_detail("planning repository targets");
+        if !update_config.general.no_update {
+            migrate_legacy_desktop_cpp_dir(&update_config.baas_root())
+                .map_err(|error| error.message())?;
+        }
         let main_job = repository_job(&update_config, RepositoryKind::Main);
         let cpp_job = repository_job(&update_config, RepositoryKind::Cpp);
         register_cleanup_paths(&args.cleanup_state, &main_job, &cpp_job)
             .map_err(|error| error.message())?;
-        if legacy_migration.is_some() && use_mirrorc(&update_config, RepositoryKind::Main) {
-            // Reserve the Git staging path too, since a rejected CDK can switch sources.
-            update_config.general.mirrorc_cdk.clear();
-            let git_job = repository_job(&update_config, RepositoryKind::Main);
-            register_cleanup_paths(&args.cleanup_state, &git_job, &cpp_job)
+        if (legacy_migration.is_some() && use_mirrorc(&update_config, RepositoryKind::Main))
+            || use_mirrorc(&update_config, RepositoryKind::Cpp)
+        {
+            // Reserve Git staging paths too, since a rejected or BAAS_repo-only CDK can switch sources.
+            let mut fallback_config = update_config.clone();
+            fallback_config.general.mirrorc_cdk.clear();
+            let git_main_job = repository_job(&fallback_config, RepositoryKind::Main);
+            let git_cpp_job = repository_job(&fallback_config, RepositoryKind::Cpp);
+            register_cleanup_paths(&args.cleanup_state, &git_main_job, &git_cpp_job)
                 .map_err(|error| error.message())?;
         }
         let mut state = args
@@ -1160,12 +1219,19 @@ fn terminal_repo_thread_task(
         );
         let result = terminal_sync_repository(&args, &config, &job, &ranking_path, &output, &cancelled);
         let outcome = match result {
-            Err(UpdaterError::MirrorCCredential { code, .. }) if legacy_migration => {
+            Err(UpdaterError::MirrorCCredential { code, .. })
+                if legacy_migration || args.kind == RepositoryKind::Cpp =>
+            {
                 output.line(
                     OutputStyle::Warning,
-                    &format!("MirrorC rejected the legacy CDK (code {code}). Continuing with Git."),
+                    &format!(
+                        "MirrorC rejected CDK for {} repository (code {code}). Continuing with Git.",
+                        args.kind.as_str()
+                    ),
                 );
-                rejected_legacy_cdk = true;
+                if legacy_migration && args.kind == RepositoryKind::Main {
+                    rejected_legacy_cdk = true;
+                }
                 config.general.mirrorc_cdk.clear();
                 job = repository_job(&config, args.kind);
                 terminal_sync_repository(&args, &config, &job, &ranking_path, &output, &cancelled)
@@ -1194,7 +1260,10 @@ fn terminal_repo_thread_task(
                 }
             }
         }
-        RepositoryKind::Cpp => state.cpp_outcome = Some(outcome),
+        RepositoryKind::Cpp => {
+            state.cpp_outcome = Some(outcome);
+            state.cpp_job = Some(job);
+        }
     }
     Ok(if skipped {
         ThreadTaskOutcome::Skipped
@@ -2486,13 +2555,9 @@ mod tests {
     fn git_cpp_job_reclones_when_existing_bin_has_no_git_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let install_path = dir.path().join("BAAS");
-        let bin_dir = install_path
-            .join("core")
-            .join("ocr")
-            .join("baas_ocr_client")
-            .join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
-        fs::write(bin_dir.join("mirror-file.txt"), "from mirror").unwrap();
+        let cpp_dir = desktop_cpp_dir(&install_path);
+        fs::create_dir_all(&cpp_dir).unwrap();
+        fs::write(cpp_dir.join("mirror-file.txt"), "from mirror").unwrap();
 
         let mut config = UpdaterConfig::default();
         config.paths.baas_root_path = install_path.to_string_lossy().to_string();
@@ -2501,7 +2566,23 @@ mod tests {
 
         assert!(job.needs_move);
         assert_eq!(job.target_dir, install_path.join("tmp").join("cpp-repo"));
-        assert_eq!(job.final_dir, bin_dir);
+        assert_eq!(job.final_dir, cpp_dir);
+    }
+
+    #[test]
+    fn legacy_cpp_dir_migrates_to_environment_baas_cpp_without_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let install_path = dir.path().join("BAAS");
+        let legacy = legacy_desktop_cpp_dir(&install_path);
+        fs::create_dir_all(legacy.join(".git")).unwrap();
+        fs::write(legacy.join("BAAS_ocr_server.exe"), b"binary").unwrap();
+
+        assert!(migrate_legacy_desktop_cpp_dir(&install_path).unwrap());
+        let migrated = desktop_cpp_dir(&install_path);
+        assert!(migrated.join(".git").is_dir());
+        assert!(migrated.join("BAAS_ocr_server.exe").is_file());
+        assert!(!migrated.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(!legacy.exists());
     }
 
     /// Handles the mirrorc jobs use final dirs without requiring git metadata workflow.
@@ -2518,11 +2599,18 @@ mod tests {
 
         assert!(!main_job.needs_move);
         assert_eq!(main_job.target_dir, install_path);
-        assert!(cpp_job.needs_move);
-        assert_eq!(cpp_job.target_dir, install_path.join("tmp/cpp-repo"));
+        if supports_mirror_package(RepositoryKind::Cpp, crate::UpdateChannel::Stable) {
+            assert!(!cpp_job.needs_move);
+            assert_eq!(cpp_job.target_dir, desktop_cpp_dir(&install_path));
+        } else {
+            assert!(cpp_job.needs_move);
+            assert_eq!(cpp_job.target_dir, install_path.join("tmp/cpp-repo"));
+        }
         config.general.channel = crate::UpdateChannel::Dev;
         assert!(repository_job(&config, RepositoryKind::Main).needs_move);
+        assert!(repository_job(&config, RepositoryKind::Cpp).needs_move);
         assert!(!use_mirrorc(&config, RepositoryKind::Main));
+        assert!(!use_mirrorc(&config, RepositoryKind::Cpp));
     }
 
     #[test]

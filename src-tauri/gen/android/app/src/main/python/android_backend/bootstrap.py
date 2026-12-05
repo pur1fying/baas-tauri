@@ -1566,8 +1566,47 @@ def _apply_bundled_android_overlay(root):
                     if pycache.exists():
                         for cached in pycache.glob(f"{target.stem}.*.pyc"):
                             cached.unlink(missing_ok=True)
+        _sync_autofight_http_routes(root / "service" / "api" / "http.py")
     except Exception as exc:
         print(f"Android backend overlay failed: {exc}", flush=True)
+
+
+def _sync_autofight_http_routes(http_path):
+    """Ensure Android overlay service/api/http.py mounts workflows_router when present."""
+    if not http_path.is_file():
+        return
+    workflows_module = http_path.with_name("workflows.py")
+    if not workflows_module.is_file():
+        return
+    text = http_path.read_text(encoding="utf-8")
+    if "workflows_router" in text:
+        return
+    needle = "router = APIRouter()\n"
+    replacement = (
+        "from .workflows import router as workflows_router\n\n"
+        "router = APIRouter()\n"
+        "router.include_router(workflows_router)\n"
+    )
+    if needle in text:
+        http_path.write_text(text.replace(needle, replacement, 1), encoding="utf-8")
+
+
+def _sync_autofight_overlay_transport(overlay_root, external_root):
+    """Keep bundled Android transport overlay synchronized with auto_fight_event & workflows."""
+    for rel in ("service/channels/provider.py", "service/conf/manager.py"):
+        external_file = external_root / rel
+        overlay_file = overlay_root / rel
+        if not external_file.is_file() or not overlay_file.is_file():
+            continue
+        ext_text = external_file.read_text(encoding="utf-8")
+        if rel.endswith("provider.py") and "auto_fight_event" in ext_text:
+            ov_text = overlay_file.read_text(encoding="utf-8")
+            if "auto_fight_event" not in ov_text:
+                overlay_file.write_text(ext_text, encoding="utf-8")
+        elif rel.endswith("manager.py") and '"workflows"' in ext_text:
+            ov_text = overlay_file.read_text(encoding="utf-8")
+            if '"workflows"' not in ov_text:
+                overlay_file.write_text(ext_text, encoding="utf-8")
 
 
 # Loads the client-matched service transport without modifying the user's backend tree.
@@ -1590,16 +1629,21 @@ def _activate_bundled_service_transport(root):
                         content = source.read()
                     if not target.exists() or target.read_bytes() != content:
                         target.write_bytes(content)
+            _sync_autofight_overlay_transport(overlay_root, root)
         else:
+            if (root / "service/app.py").exists():
+                # Lightweight APKs download the service instead of bundling it;
+                # remove stale overlays left by an older bundled APK upgrade.
+                if overlay_root.exists():
+                    shutil.rmtree(overlay_root, ignore_errors=True)
+                os.environ.pop("BAAS_SERVICE_OVERLAY_ROOT", None)
+                return
             missing = [
                 relative_name
                 for relative_name in SERVICE_TRANSPORT_OVERLAY_FILES
                 if not (overlay_root / relative_name).exists()
             ]
             if missing:
-                if (root / "service/app.py").exists():
-                    # Lightweight APKs download the service instead of bundling it.
-                    return
                 raise RuntimeError(
                     f"Bundled backend archive is unavailable and overlay is incomplete: {missing[0]}"
                 )

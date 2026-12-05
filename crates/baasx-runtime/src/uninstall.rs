@@ -42,6 +42,7 @@ fn protected_component(part: &str) -> bool {
         ".git"
             | ".venv"
             | ".baas-updater"
+            | "environment"
             | "toolkit"
             | "config"
             | "configs"
