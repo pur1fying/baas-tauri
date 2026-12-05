@@ -2,21 +2,27 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
   ArrowRight,
+  Bot,
   FileCode2,
   FolderOpen,
   GitBranch,
+  Globe,
   Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
   Pause,
   Play,
+  Redo2,
   RefreshCw,
   RotateCcw,
+  Save,
   SkipForward,
   Sparkles,
+  Undo2,
   Upload,
   Zap,
 } from "lucide-react";
@@ -32,6 +38,7 @@ import {
   DetailDock,
   DiagnosticsPanel,
   getLocalWorkflow,
+  HubPanel,
   INITIAL_RUNTIME_STATE,
   listLocalWorkflows,
   openDetailTab,
@@ -41,6 +48,7 @@ import {
   SAMPLE_SIMULATION_SCENARIOS,
   SAMPLE_WORKFLOW,
   SAMPLE_WORKFLOW_ID,
+  SAMPLE_WORKFLOW_JSON,
   StateGraph,
   type DetailResourceRef,
   type LayoutDirection,
@@ -52,6 +60,10 @@ import {
 } from "@/features/auto-fight";
 import "@/features/auto-fight/styles/graph.css";
 import { useAppTranslation } from "@/shared/useAppTranslation";
+import {
+  isAuthoringDraftDirty,
+  useAutoFightAuthoringStore,
+} from "@/store/useAutoFightAuthoringStore";
 import {
   runtimeStoreKey,
   useAutoFightRuntimeStore,
@@ -67,7 +79,7 @@ type ActiveSelection =
   | { readonly source: "local"; readonly id: string }
   | { readonly source: "uploaded"; readonly id: string };
 
-type CenterTab = "graph" | "events" | "diagnostics";
+type CenterTab = "graph" | "events" | "diagnostics" | "hub";
 
 function describeRuntimeEvent(event: ObservedRuntimeEvent["event"]): string {
   switch (event.type) {
@@ -105,6 +117,42 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
     (s) => s.consumeRequestedWorkflow
   );
 
+  // Authoring store state (single-writer lease + Undo/Redo + WASM contract info).
+  const authoringSlug = useAutoFightAuthoringStore((s) => s.slug);
+  const authoringSourceKind = useAutoFightAuthoringStore((s) => s.sourceKind);
+  const authoringRawJson = useAutoFightAuthoringStore((s) => s.rawJson);
+  const draftSha256 = useAutoFightAuthoringStore((s) => s.draftSha256);
+  const diskSha256 = useAutoFightAuthoringStore((s) => s.diskSha256);
+  const writerLease = useAutoFightAuthoringStore((s) => s.writerLease);
+  const undoStack = useAutoFightAuthoringStore((s) => s.undoStack);
+  const redoStack = useAutoFightAuthoringStore((s) => s.redoStack);
+  const contractInfo = useAutoFightAuthoringStore((s) => s.contractInfo);
+  const authoringBusy = useAutoFightAuthoringStore((s) => s.busy);
+  const conflictState = useAutoFightAuthoringStore((s) => s.conflictState);
+  const dirtyMcpPrompt = useAutoFightAuthoringStore((s) => s.dirtyMcpPrompt);
+
+  const probeContractInfo = useAutoFightAuthoringStore((s) => s.probeContractInfo);
+  const openAuthoringDocument = useAutoFightAuthoringStore((s) => s.openDocument);
+  const undoEdit = useAutoFightAuthoringStore((s) => s.undo);
+  const redoEdit = useAutoFightAuthoringStore((s) => s.redo);
+  const toggleMcpMode = useAutoFightAuthoringStore((s) => s.toggleMcpMode);
+  const dismissDirtyMcpPrompt = useAutoFightAuthoringStore((s) => s.dismissDirtyMcpPrompt);
+  const discardDraftChanges = useAutoFightAuthoringStore((s) => s.discardDraftChanges);
+  const reloadFromDisk = useAutoFightAuthoringStore((s) => s.reloadFromDisk);
+  const compareConflictWithDisk = useAutoFightAuthoringStore(
+    (s) => s.compareConflictWithDisk
+  );
+  const dismissConflict = useAutoFightAuthoringStore((s) => s.dismissConflict);
+  const onExternalDiskSnapshot = useAutoFightAuthoringStore((s) => s.onExternalDiskSnapshot);
+  const saveToDisk = useAutoFightAuthoringStore((s) => s.saveToDisk);
+
+  const isDirty = isAuthoringDraftDirty({
+    sourceKind: authoringSourceKind,
+    draftSha256,
+    diskSha256,
+    undoStack,
+  });
+
   const [selection, setSelection] = useState<ActiveSelection>({
     source: "sample",
     id: SAMPLE_WORKFLOW_ID,
@@ -117,6 +165,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
     slug: string;
     name: string;
     rawJsonText: string;
+    sha256: string;
   } | null>(null);
 
   const [direction, setDirection] = useState<LayoutDirection>("left-to-right");
@@ -140,6 +189,22 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const graphRef = useRef<StateGraphHandle>(null);
 
+  useEffect(() => {
+    void probeContractInfo();
+  }, [probeContractInfo]);
+
+  // Seed authoring store with built-in sample on initial mount.
+  useEffect(() => {
+    if (selection.source === "sample") {
+      void openAuthoringDocument({
+        slug: SAMPLE_WORKFLOW_ID,
+        sourceKind: "sample",
+        rawJson: SAMPLE_WORKFLOW_JSON,
+        diskSha256: null,
+      });
+    }
+  }, [openAuthoringDocument, selection.source]);
+
   const refreshLocalList = useCallback(async () => {
     setLoadingList(true);
     try {
@@ -161,7 +226,19 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
       setLoadingDoc(true);
       try {
         const doc = await getLocalWorkflow(slug);
-        setLoadedLocalDoc({ slug: doc.slug, name: doc.name, rawJsonText: doc.rawJsonText });
+        setLoadedLocalDoc({
+          slug: doc.slug,
+          name: doc.name,
+          rawJsonText: doc.rawJsonText,
+          sha256: doc.sha256,
+        });
+        await openAuthoringDocument({
+          slug: doc.slug,
+          sourceKind: "local",
+          rawJson: doc.rawJsonText,
+          diskSha256: doc.sha256,
+          sha256: doc.sha256,
+        });
         setTabsState(createDetailTabsState());
       } catch (error) {
         toast.error(t("autofight.loadFailed"), {
@@ -171,8 +248,35 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         setLoadingDoc(false);
       }
     },
-    [t]
+    [openAuthoringDocument, t]
   );
+
+  // Live-reload watcher while `--mcp` owns the writer lease on a local workflow.
+  useEffect(() => {
+    if (writerLease !== "mcp" || selection.source !== "local") return;
+    const targetSlug = selection.id;
+    const interval = setInterval(() => {
+      void getLocalWorkflow(targetSlug)
+        .then((doc) => {
+          const status = onExternalDiskSnapshot({
+            rawJsonText: doc.rawJsonText,
+            sha256: doc.sha256,
+          });
+          if (status === "reloaded") {
+            setLoadedLocalDoc({
+              slug: doc.slug,
+              name: doc.name,
+              rawJsonText: doc.rawJsonText,
+              sha256: doc.sha256,
+            });
+          }
+        })
+        .catch(() => {
+          /* Ignore transient read failures during atomic file replacement. */
+        });
+    }, 1500);
+    return () => clearInterval(interval);
+  }, [onExternalDiskSnapshot, selection, writerLease]);
 
   // Handle deep-link requests from TacticalConfig ("Open in Auto-Fight Workbench").
   useEffect(() => {
@@ -188,6 +292,13 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         .uploadedWorkflows.find((item) => item.id === slug);
       if (uploaded) {
         setSelection({ source: "uploaded", id: uploaded.id });
+        void openAuthoringDocument({
+          slug: uploaded.id,
+          sourceKind: "uploaded",
+          rawJson: uploaded.rawJsonText,
+          diskSha256: null,
+          sha256: uploaded.sha256,
+        });
         return;
       }
       void selectLocalWorkflow(slug);
@@ -195,10 +306,31 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
     handleRequested();
     window.addEventListener(AUTOFIGHT_OPEN_EVENT, handleRequested);
     return () => window.removeEventListener(AUTOFIGHT_OPEN_EVENT, handleRequested);
-  }, [consumeRequestedWorkflow, selectLocalWorkflow]);
+  }, [consumeRequestedWorkflow, openAuthoringDocument, selectLocalWorkflow]);
+
+  const effectiveRawJson = useMemo(() => {
+    if (authoringSlug === selection.id && authoringRawJson) {
+      return authoringRawJson;
+    }
+    if (selection.source === "sample") {
+      return SAMPLE_WORKFLOW_JSON;
+    }
+    if (selection.source === "uploaded") {
+      return (
+        uploadedWorkflows.find((item) => item.id === selection.id)?.rawJsonText ?? ""
+      );
+    }
+    if (loadedLocalDoc && loadedLocalDoc.slug === selection.id) {
+      return loadedLocalDoc.rawJsonText;
+    }
+    return SAMPLE_WORKFLOW_JSON;
+  }, [authoringRawJson, authoringSlug, loadedLocalDoc, selection, uploadedWorkflows]);
 
   const parseOutcome = useMemo(() => {
-    if (selection.source === "sample") {
+    if (
+      selection.source === "sample" &&
+      (authoringSlug !== SAMPLE_WORKFLOW_ID || authoringRawJson === SAMPLE_WORKFLOW_JSON)
+    ) {
       return {
         ok: true,
         workflow: SAMPLE_WORKFLOW,
@@ -214,21 +346,28 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           diagnostics: [] as readonly WorkflowDiagnostic[],
         };
       }
-      return parseAxisJsonToViewModel(found.rawJsonText, found.id, found.filename);
+      return parseAxisJsonToViewModel(effectiveRawJson, found.id, found.filename);
     }
-    if (loadedLocalDoc && loadedLocalDoc.slug === selection.id) {
-      return parseAxisJsonToViewModel(
-        loadedLocalDoc.rawJsonText,
-        loadedLocalDoc.slug,
-        loadedLocalDoc.name
-      );
+    if (selection.source === "local") {
+      const fallbackName =
+        loadedLocalDoc && loadedLocalDoc.slug === selection.id
+          ? loadedLocalDoc.name
+          : selection.id;
+      return parseAxisJsonToViewModel(effectiveRawJson, selection.id, fallbackName);
     }
-    return {
-      ok: true,
-      workflow: SAMPLE_WORKFLOW,
-      diagnostics: [] as readonly WorkflowDiagnostic[],
-    };
-  }, [loadedLocalDoc, selection, uploadedWorkflows]);
+    return parseAxisJsonToViewModel(
+      effectiveRawJson,
+      SAMPLE_WORKFLOW_ID,
+      SAMPLE_WORKFLOW.name
+    );
+  }, [
+    authoringRawJson,
+    authoringSlug,
+    effectiveRawJson,
+    loadedLocalDoc,
+    selection,
+    uploadedWorkflows,
+  ]);
 
   const activeWorkflow = parseOutcome.workflow;
   const diagnostics = parseOutcome.diagnostics;
@@ -303,6 +442,32 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
     setInspectorOpen(true);
   }, []);
 
+  const handleSaveWorkflow = useCallback(async () => {
+    const targetSlug =
+      selection.source === "sample" ? "hovercraft_insane_demo" : selection.id;
+    const outcome = await saveToDisk({
+      targetSlug,
+      name: activeWorkflow?.name ?? targetSlug,
+    });
+    if (outcome.ok) {
+      setLoadedLocalDoc({
+        slug: outcome.slug,
+        name: activeWorkflow?.name ?? outcome.slug,
+        rawJsonText: useAutoFightAuthoringStore.getState().rawJson,
+        sha256: outcome.sha256,
+      });
+      setSelection({ source: "local", id: outcome.slug });
+      void refreshLocalList();
+      toast.success(t("autofight.saveSuccess", { slug: outcome.slug }));
+    } else if (outcome.conflict) {
+      toast.error(t("autofight.conflictTitle"));
+    } else {
+      toast.error(t("autofight.saveFailed"), {
+        description: outcome.errorMessage,
+      });
+    }
+  }, [activeWorkflow?.name, refreshLocalList, saveToDisk, selection, t]);
+
   const handleImportFile = useCallback(
     async (file: File | undefined) => {
       if (!file) return;
@@ -318,6 +483,13 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           sha256,
         });
         setSelection({ source: "uploaded", id: slug });
+        await openAuthoringDocument({
+          slug,
+          sourceKind: "uploaded",
+          rawJson: rawJsonText,
+          diskSha256: null,
+          sha256,
+        });
         setTabsState(createDetailTabsState());
         if (!check.workflow) {
           setCenterTab("diagnostics");
@@ -332,7 +504,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         });
       }
     },
-    [t, upsertUploadedWorkflow]
+    [openAuthoringDocument, t, upsertUploadedWorkflow]
   );
 
   const normalizedSearch = resourceSearch.trim().toLocaleLowerCase();
@@ -414,8 +586,16 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           </button>
           <GitBranch className="size-4 shrink-0 text-sky-500" aria-hidden="true" />
           <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold">
-              {activeWorkflow?.name ?? t("autofight.title")}
+            <h1 className="flex items-center gap-1.5 truncate text-sm font-semibold">
+              <span className="truncate">
+                {activeWorkflow?.name ?? t("autofight.title")}
+              </span>
+              {isDirty ? (
+                <span
+                  aria-label={t("autofight.unsavedChangesBadge")}
+                  className="size-2 shrink-0 rounded-full bg-amber-500"
+                />
+              ) : null}
             </h1>
             <p className="truncate text-[11px] text-muted-foreground">
               {activeWorkflow
@@ -450,7 +630,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           ) : null}
         </div>
 
-        {/* Center View Mode Switcher */}
+        {/* Center View Mode Switcher & Authoring Controls */}
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="flex items-center rounded-lg border border-border bg-background p-0.5">
             <button
@@ -491,6 +671,18 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
               <span>
                 {t("autofight.tabDiagnostics")} ({errorCount + warningCount})
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCenterTab("hub")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                centerTab === "hub"
+                  ? "bg-secondary text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Globe className="size-3.5 text-sky-500" aria-hidden="true" />
+              <span>{t("autofight.tabHub")}</span>
             </button>
           </div>
 
@@ -549,6 +741,55 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
             </>
           ) : null}
 
+          {/* Undo / Redo / Save / MCP Single-Writer Lease Group */}
+          <div className="flex items-center rounded-lg border border-border bg-background p-0.5">
+            <button
+              type="button"
+              aria-label={t("autofight.undoBtn")}
+              disabled={undoStack.length === 0 || writerLease === "mcp"}
+              onClick={() => undoEdit()}
+              className="rounded-md p-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            >
+              <Undo2 className="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={t("autofight.redoBtn")}
+              disabled={redoStack.length === 0 || writerLease === "mcp"}
+              onClick={() => redoEdit()}
+              className="rounded-md p-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            >
+              <Redo2 className="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={authoringBusy || writerLease === "mcp"}
+              onClick={() => void handleSaveWorkflow()}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-40"
+            >
+              <Save className="size-3.5" aria-hidden="true" />
+              <span>{t("autofight.saveBtn")}</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={writerLease === "mcp"}
+            onClick={() => toggleMcpMode(writerLease !== "mcp")}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+              writerLease === "mcp"
+                ? "border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                : "border-border bg-background text-foreground hover:bg-accent"
+            }`}
+          >
+            <Bot className="size-3.5" aria-hidden="true" />
+            <span>
+              {writerLease === "mcp"
+                ? t("autofight.mcpLeaseActiveBtn")
+                : t("autofight.mcpLeaseToggleBtn")}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -558,7 +799,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
             <span>{t("autofight.importJson")}</span>
           </button>
 
-          {!inspectorOpen ? (
+          {!inspectorOpen && centerTab !== "hub" ? (
             <button
               type="button"
               aria-label={t("autofight.showInspector")}
@@ -572,8 +813,110 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         </div>
       </header>
 
+      {/* Unsaved Draft Guard Prompt before switching Writer Lease to `--mcp` */}
+      {dirtyMcpPrompt ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+            <span>{t("autofight.mcpDirtyPromptMessage")}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={async () => {
+                await handleSaveWorkflow();
+                if (!isAuthoringDraftDirty(useAutoFightAuthoringStore.getState())) {
+                  toggleMcpMode(true);
+                }
+              }}
+              className="rounded-md bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-500"
+            >
+              {t("autofight.mcpSaveAndEnable")}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (selection.source === "local") {
+                  await reloadFromDisk();
+                } else {
+                  discardDraftChanges();
+                }
+                toggleMcpMode(true);
+              }}
+              className="rounded-md border border-border bg-card px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+            >
+              {t("autofight.mcpDiscardAndEnable")}
+            </button>
+            <button
+              type="button"
+              onClick={dismissDirtyMcpPrompt}
+              className="rounded-md px-2 py-1 text-muted-foreground hover:text-foreground"
+            >
+              {t("autofight.cancelBtn")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 409 REVISION_CONFLICT Banner */}
+      {conflictState ? (
+        <div
+          role="alert"
+          className="space-y-2 border-b border-destructive/40 bg-destructive/10 px-3 py-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-destructive">
+              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+              <span>{t("autofight.conflictTitle")}</span>
+              {conflictState.currentDiskSha256 ? (
+                <code className="font-mono text-[11px]">
+                  {conflictState.currentDiskSha256.slice(0, 12)}
+                </code>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void compareConflictWithDisk()}
+                className="rounded-md border border-border bg-card px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+              >
+                {t("autofight.conflictCompareBtn")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void reloadFromDisk()}
+                className="rounded-md bg-destructive px-2.5 py-1 font-semibold text-white hover:bg-destructive/90"
+              >
+                {t("autofight.conflictReloadBtn")}
+              </button>
+              <button
+                type="button"
+                onClick={dismissConflict}
+                className="rounded-md px-2 py-1 text-muted-foreground hover:text-foreground"
+              >
+                {t("autofight.cancelBtn")}
+              </button>
+            </div>
+          </div>
+
+          {conflictState.diff && conflictState.diff.length > 0 ? (
+            <div className="max-h-32 space-y-1 overflow-y-auto rounded border border-border bg-background/80 p-2 font-mono text-[11px]">
+              {conflictState.diff.map((entry, idx) => (
+                <div key={`${entry.element_kind}:${entry.element_id}:${idx}`}>
+                  [{entry.change_kind}] {entry.element_kind}:{entry.element_id}
+                  {entry.field ? `.${entry.field}` : ""}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Optional Demo Simulation Strip (shown on built-in sample when no live run is active) */}
-      {selection.source === "sample" && !liveObservation ? (
+      {selection.source === "sample" && !liveObservation && centerTab !== "hub" ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background/70 px-3 py-1.5 text-xs">
           <div className="flex items-center gap-2">
             <Sparkles className="size-3.5 text-amber-500" aria-hidden="true" />
@@ -694,6 +1037,13 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
                     type="button"
                     onClick={() => {
                       setSelection({ source: "uploaded", id: item.id });
+                      void openAuthoringDocument({
+                        slug: item.id,
+                        sourceKind: "uploaded",
+                        rawJson: item.rawJsonText,
+                        diskSha256: null,
+                        sha256: item.sha256,
+                      });
                       setTabsState(createDetailTabsState());
                     }}
                     className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
@@ -815,9 +1165,21 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           </aside>
         ) : null}
 
-        {/* Center Canvas / Events / Diagnostics Surface */}
+        {/* Center Canvas / Events / Diagnostics / Hub Market Surface */}
         <section className="flex min-h-[340px] min-w-0 flex-1 flex-col">
-          {loadingDoc ? (
+          {centerTab === "hub" ? (
+            <HubPanel
+              activeWorkflowName={activeWorkflow?.name ?? selection.id}
+              activeWorkflowSlug={selection.id}
+              activeRawJson={effectiveRawJson}
+              localContractInfo={contractInfo}
+              onImportedLocalWorkflow={async (slug) => {
+                await refreshLocalList();
+                await selectLocalWorkflow(slug);
+                setCenterTab("graph");
+              }}
+            />
+          ) : loadingDoc ? (
             <div className="flex flex-1 items-center justify-center p-8 text-xs text-muted-foreground">
               {t("autofight.loadingWorkflow")}
             </div>
@@ -867,7 +1229,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         </section>
 
         {/* Right Resizable Inspector Dock */}
-        {inspectorOpen && activeWorkflow ? (
+        {inspectorOpen && activeWorkflow && centerTab !== "hub" ? (
           <DetailDock
             workflow={activeWorkflow}
             tabsState={tabsState}

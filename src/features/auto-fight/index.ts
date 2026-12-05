@@ -1,3 +1,4 @@
+export * from "@/features/auto-fight/api/hubClient";
 export * from "@/features/auto-fight/api/localWorkflows";
 export * from "@/features/auto-fight/details/detailTabsReducer";
 export * from "@/features/auto-fight/details/DetailContent";
@@ -13,5 +14,8 @@ export * from "@/features/auto-fight/graph/runtimeTypes";
 export * from "@/features/auto-fight/graph/StateGraph";
 export * from "@/features/auto-fight/graph/StateNode";
 export * from "@/features/auto-fight/graph/TransitionEdge";
+export * from "@/features/auto-fight/hub/HubPanel";
 export * from "@/features/auto-fight/model/sampleWorkflow";
 export * from "@/features/auto-fight/model/workflow";
+export * from "@/features/auto-fight/wasm/wasmClient";
+export * from "@/features/auto-fight/wasm/wasmTypes";
