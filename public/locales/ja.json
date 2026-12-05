@@ -62,6 +62,7 @@
   "log": {
     "$self": "ログ",
     "copied": "ログをクリップボードにコピーしました",
+    "copy": "ログをコピー",
     "empty": {
       "description": "タスクを開始すると、進行状況がここに表示されます。",
       "title": "実行履歴はまだありません"
@@ -78,6 +79,7 @@
     "noneRunning": "実行中のタスクはありません",
     "overview": "タスク概要",
     "running": "実行中のタスク",
+    "start": "タスク開始",
     "status": {
       "failed": "失敗",
       "idle": "待機中",
@@ -86,7 +88,8 @@
       "skipped": "スキップ済み",
       "stopped": "停止済み",
       "success": "成功"
-    }
+    },
+    "stop": "タスク停止"
   },
   "notification": {
     "script": {
@@ -320,7 +323,6 @@
     "directoryHint": "ランタイムとスクリプトファイルはこのフォルダーにインストールされます。",
     "duration": "所要時間",
     "enter": "ホームを開く",
-    "entering": "開いています…",
     "errorHint": "セットアップに戻ってインストール先を変更するか、再試行してください。問題を報告する前にログをコピーしてください。",
     "errorTitle": "セットアップエラー",
     "exit": "キャンセル",
@@ -330,11 +332,17 @@
     "legacyMigrationPrompt": "旧版 BAAS の設定が見つかりました。今すぐ移行しますか？",
     "legacyMigrationTitle": "BAAS の移行",
     "legacyMigrationYes": "はい",
+    "logReadFailed": "セットアップログを読み込めませんでした（{{error}}）。",
     "logs": "インストールログ",
     "noOutput": "ターミナル出力はまだありません。",
-    "noStructuredLogs": "構造化ログはまだ記録されていません。",
+    "ocrFailed": "OCR の初期化に失敗しました",
+    "openRuntimeLogs": "ログフォルダーを開く",
     "portableHint": "ポータブルモードではアプリと同じフォルダーを使用します。",
     "preparing": "ターミナルを準備中…",
+    "retryRuntime": "初期化を再試行",
+    "runtimeFailed": "バックエンドの初期化に失敗しました",
+    "runtimeHint": "サービスログを確認し、問題を修正してから初期化を再試行してください。",
+    "runtimeTimeout": "{{resource}} の待機がタイムアウトしました。config/logs/baas-service.jsonl を確認して再試行してください。",
     "setting": "インストール設定",
     "start": "インストール開始",
     "started": "開始時刻",
@@ -342,6 +350,7 @@
     "title": {
       "wizard": "セットアップウィザード"
     },
+    "waitingRuntime": "バックエンドを初期化しています…",
     "workflowFailed": "インストールまたは更新が正常に完了しませんでした。"
   },
   "auth": {
@@ -691,6 +700,7 @@
     "commonShop": "ショップ購入",
     "create": "製造",
     "dailyGameActivity": "デイリーミニゲーム",
+    "finalRestrictionRls": "制約解除決戦の自動実行",
     "friend": "フレンド整理",
     "group": "サークル AP を受取",
     "hardTask": "Hard 任務の掃討",
@@ -987,15 +997,6 @@
     "specialDefense": "拠点防衛",
     "specialRetrieval": "クレジット回収"
   },
-  "configurationDifficulties": {
-    "extreme": "Extreme",
-    "hard": "Hard",
-    "hardcore": "Hardcore",
-    "insane": "Insane",
-    "normal": "Normal",
-    "torment": "Torment",
-    "veryHard": "Very Hard"
-  },
   "configurationHelp": {
     "adbAddress": "通常は 127.0.0.1 です。端末のシリアル番号を使う場合はここに入力し、ポートを空欄にします。",
     "adbPort": "ポートは 0～65535 です。自動検出も可能です。アドレスが空の場合はシリアル番号を入力できます。",
@@ -1122,6 +1123,17 @@
     "formationMethod": "編成方法",
     "maxRefreshCount": "編成更新の上限",
     "maxUnavailableStudentCount": "使用不可生徒の上限",
+    "seasonActive": "開催中",
+    "seasonEnds": "今シーズンの終了日時",
+    "seasonExpired": "前シーズン終了（更新待ち）",
+    "seasonHighestStage": "最高クリア階層",
+    "seasonNextOpens": "次回の開催予定",
+    "seasonOffSeason": "シーズン期間外",
+    "seasonPreviousHighestStage": "前シーズンの最高クリア階層",
+    "seasonStatus": "シーズンの状態",
+    "seasonUnrecorded": "未記録",
+    "seasonWaiting": "次回の開催日時が検出されるまでお待ちください。",
+    "seasonWindow": "シーズンの開催期間",
     "useCurrentFormation": "現在の編成を使用"
   },
   "friend": {
@@ -1195,7 +1207,7 @@
     "profileName": "ここにプロファイル名を入力してください"
   },
   "plugins": {
-    "actions": "操作",
+    "actions": "実行",
     "addEntry": "項目を追加",
     "archiveSize": "空ではない 10 MiB 以下の ZIP を選択してください。",
     "arrayLimit": "{{count}} / {{maximum}} 項目",
@@ -1368,6 +1380,7 @@
     "resultTruncated": "一部を表示しています。完全な結果は JSON で確認できます。",
     "run": "実行",
     "saved": "設定を保存しました。",
+    "saveSettings": "設定を保存",
     "search": "プラグインを検索",
     "settings": "プラグイン設定",
     "title": "プラグイン",
@@ -1392,7 +1405,7 @@
     "values": "設定値"
   },
   "pluginTools": {
-    "chooseAction": "操作",
+    "chooseAction": "操作を選択",
     "equipment": {
       "blueprint": "設計図",
       "covered": "目標達成済み",
@@ -1444,7 +1457,9 @@
   },
   "student": {
     "add": "生徒を追加",
-    "search": "生徒を検索"
+    "addCustomName": "「{{name}}」を追加",
+    "search": "生徒を検索",
+    "searchOrEnterName": "生徒を検索、または名前を入力"
   },
   "sweepPlan": {
     "add": "任務を追加",

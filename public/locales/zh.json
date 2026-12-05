@@ -62,6 +62,7 @@
   "log": {
     "$self": "日志",
     "copied": "日志已复制到剪贴板",
+    "copy": "复制日志",
     "empty": {
       "description": "启动任务后，运行过程会显示在这里。",
       "title": "还没有运行记录"
@@ -78,6 +79,7 @@
     "noneRunning": "暂无正在执行的任务",
     "overview": "任务概览",
     "running": "执行中任务",
+    "start": "开始任务",
     "status": {
       "failed": "失败",
       "idle": "空闲",
@@ -86,7 +88,8 @@
       "skipped": "已跳过",
       "stopped": "已停止",
       "success": "已成功"
-    }
+    },
+    "stop": "停止任务"
   },
   "notification": {
     "script": {
@@ -320,7 +323,6 @@
     "directoryHint": "运行环境与脚本文件将安装到此目录。",
     "duration": "耗时",
     "enter": "进入主页",
-    "entering": "正在进入…",
     "errorHint": "返回安装设置可修改安装路径或重试。反馈此问题前请先复制日志。",
     "errorTitle": "安装出错",
     "exit": "取消安装",
@@ -330,11 +332,17 @@
     "legacyMigrationPrompt": "检测到旧 UI 配置，是否直接进行迁移安装？",
     "legacyMigrationTitle": "迁移 BAAS",
     "legacyMigrationYes": "是",
+    "logReadFailed": "无法读取安装日志（{{error}}）。",
     "logs": "安装日志",
     "noOutput": "暂无终端输出。",
-    "noStructuredLogs": "尚未捕获结构化日志。",
+    "ocrFailed": "OCR 初始化失败",
+    "openRuntimeLogs": "打开日志目录",
     "portableHint": "便携模式使用程序所在目录。",
     "preparing": "正在准备终端…",
+    "retryRuntime": "重试初始化",
+    "runtimeFailed": "后端初始化失败",
+    "runtimeHint": "请查看服务日志。修复报错后，可以在此重试初始化。",
+    "runtimeTimeout": "等待 {{resource}} 超时。请查看 config/logs/baas-service.jsonl 后重试。",
     "setting": "安装配置",
     "start": "开始安装",
     "started": "开始时间",
@@ -342,6 +350,7 @@
     "title": {
       "wizard": "安装向导"
     },
+    "waitingRuntime": "正在等待后端初始化…",
     "workflowFailed": "安装或更新未能成功完成。"
   },
   "auth": {
@@ -691,6 +700,7 @@
     "commonShop": "商店购买",
     "create": "制造",
     "dailyGameActivity": "日常小游戏",
+    "finalRestrictionRls": "自动无限制决战",
     "friend": "清理好友",
     "group": "领取小组体力",
     "hardTask": "困难关扫荡",
@@ -987,15 +997,6 @@
     "specialDefense": "据点防御",
     "specialRetrieval": "物品回收"
   },
-  "configurationDifficulties": {
-    "extreme": "极限",
-    "hard": "困难",
-    "hardcore": "硬核",
-    "insane": "疯狂",
-    "normal": "普通",
-    "torment": "折磨",
-    "veryHard": "非常困难"
-  },
   "configurationHelp": {
     "adbAddress": "一般为 127.0.0.1。使用设备序列号时，填写在此并留空端口。",
     "adbPort": "端口范围 0–65535，也可自动检测；地址为空时可填写设备序列号。",
@@ -1122,6 +1123,17 @@
     "formationMethod": "编队方式",
     "maxRefreshCount": "队伍刷新上限",
     "maxUnavailableStudentCount": "不可用学生上限",
+    "seasonActive": "进行中",
+    "seasonEnds": "本期结束时间",
+    "seasonExpired": "上期已结束（待同步）",
+    "seasonHighestStage": "最高通关层",
+    "seasonNextOpens": "预计下期开放时间",
+    "seasonOffSeason": "休赛期",
+    "seasonPreviousHighestStage": "上期最高通关层",
+    "seasonStatus": "赛季状态",
+    "seasonUnrecorded": "未记录",
+    "seasonWaiting": "等待检测下期开放时间。",
+    "seasonWindow": "本期时间",
     "useCurrentFormation": "使用当前编队"
   },
   "friend": {
@@ -1195,7 +1207,7 @@
     "profileName": "在此输入您的配置名"
   },
   "plugins": {
-    "actions": "操作",
+    "actions": "执行",
     "addEntry": "添加一项",
     "archiveSize": "请选择非空且不超过 10 MiB 的 ZIP 压缩包。",
     "arrayLimit": "{{count}} / {{maximum}} 项",
@@ -1368,6 +1380,7 @@
     "resultTruncated": "当前展示部分预览，完整结果可查看原始 JSON。",
     "run": "执行操作",
     "saved": "设置已保存。",
+    "saveSettings": "保存配置",
     "search": "搜索插件",
     "settings": "插件设置",
     "title": "插件",
@@ -1392,7 +1405,7 @@
     "values": "设置项"
   },
   "pluginTools": {
-    "chooseAction": "操作",
+    "chooseAction": "选择操作",
     "equipment": {
       "blueprint": "设计图",
       "covered": "目标已满足",
@@ -1444,7 +1457,9 @@
   },
   "student": {
     "add": "添加学生",
-    "search": "搜索学生"
+    "addCustomName": "添加「{{name}}」",
+    "search": "搜索学生",
+    "searchOrEnterName": "搜索或输入学生姓名"
   },
   "sweepPlan": {
     "add": "添加关卡",
