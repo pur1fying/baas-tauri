@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowRight,
   Bot,
+  Download,
   FileCode2,
   FolderOpen,
   GitBranch,
@@ -58,7 +59,9 @@ import {
   type StateGraphHandle,
   type WorkflowDiagnostic,
 } from "@/features/auto-fight";
+import { getWorkflowDraftExport } from "@/features/auto-fight/model/draftExport";
 import "@/features/auto-fight/styles/graph.css";
+import StorageUtil from "@/shared/StorageManager";
 import { useAppTranslation } from "@/shared/useAppTranslation";
 import {
   isAuthoringDraftDirty,
@@ -161,6 +164,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
   const [localOffline, setLocalOffline] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingDoc, setLoadingDoc] = useState(false);
+  const [exportingJson, setExportingJson] = useState(false);
   const [loadedLocalDoc, setLoadedLocalDoc] = useState<{
     slug: string;
     name: string;
@@ -467,6 +471,41 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
       });
     }
   }, [activeWorkflow?.name, refreshLocalList, saveToDisk, selection, t]);
+
+  const draftExport = getWorkflowDraftExport(
+    selection,
+    {
+      slug: authoringSlug,
+      sourceKind: authoringSourceKind,
+      rawJson: authoringRawJson,
+      busy: authoringBusy,
+    },
+    loadedLocalDoc,
+    loadingDoc
+  );
+
+  const handleExportJson = useCallback(async () => {
+    if (exportingJson) return;
+    const snapshot = getWorkflowDraftExport(
+      selection,
+      useAutoFightAuthoringStore.getState(),
+      loadedLocalDoc,
+      loadingDoc
+    );
+    if (!snapshot) return;
+    setExportingJson(true);
+    try {
+      await StorageUtil.download(snapshot.filename, snapshot.rawJson, t, {
+        dialogTitle: t("autofight.exportJson"),
+      });
+    } catch (error) {
+      toast.error(t("autofight.exportJsonFailed"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setExportingJson(false);
+    }
+  }, [exportingJson, loadedLocalDoc, loadingDoc, selection, t]);
 
   const handleImportFile = useCallback(
     async (file: File | undefined) => {
@@ -797,6 +836,16 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           >
             <Upload className="size-3.5" aria-hidden="true" />
             <span>{t("autofight.importJson")}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!draftExport || exportingJson}
+            onClick={() => void handleExportJson()}
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-accent disabled:opacity-40"
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            <span>{t("autofight.exportJson")}</span>
           </button>
 
           {!inspectorOpen && centerTab !== "hub" ? (
