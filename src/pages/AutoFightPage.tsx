@@ -28,6 +28,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  preflightWorkflow,
+  resolvePreflightTarget,
+  type WorkflowPreflightResult,
+} from "@/features/auto-fight/diagnostics/workflowPreflight";
 import { useApp } from "@/context/AppContext";
 import {
   activateDetailTab,
@@ -72,6 +77,7 @@ import {
   AUTOFIGHT_OPEN_EVENT,
   useAutoFightWorkbenchStore,
 } from "@/store/useAutoFightWorkbenchStore";
+import { useWebSocketStore } from "@/store/WebsocketStore";
 import type { ProfileProps } from "@/types/app";
 
 type ActiveSelection =
@@ -110,6 +116,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
   const { t } = useAppTranslation();
   const { activeProfile } = useApp();
   const effectiveProfileId = profileId ?? activeProfile?.id ?? "default";
+  const profileServer = useWebSocketStore((state) => state.configStore[effectiveProfileId]?.server);
 
   const uploadedWorkflows = useAutoFightWorkbenchStore((s) => s.uploadedWorkflows);
   const upsertUploadedWorkflow = useAutoFightWorkbenchStore((s) => s.upsertUploadedWorkflow);
@@ -371,8 +378,59 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
 
   const activeWorkflow = parseOutcome.workflow;
   const diagnostics = parseOutcome.diagnostics;
+  const preflightInput = useMemo(() => {
+    if (loadingDoc || authoringSlug !== selection.id || authoringSourceKind !== selection.source) {
+      return null;
+    }
+    const metadata =
+      selection.source === "local" ? localList.find((item) => item.slug === selection.id) : undefined;
+    return {
+      profileId: effectiveProfileId,
+      rawJson: authoringRawJson,
+      structuralDiagnostics: diagnostics,
+      ...resolvePreflightTarget(profileServer, metadata),
+    };
+  }, [
+    authoringRawJson,
+    authoringSlug,
+    authoringSourceKind,
+    diagnostics,
+    effectiveProfileId,
+    loadingDoc,
+    localList,
+    profileServer,
+    selection,
+  ]);
+  const [preflight, setPreflight] = useState<{
+    readonly input: NonNullable<typeof preflightInput>;
+    readonly result?: WorkflowPreflightResult;
+  } | null>(null);
+  const visiblePreflight = preflight?.input === preflightInput ? preflight : null;
+  const isCheckingWorkflow = visiblePreflight !== null && !visiblePreflight.result;
+
+  const handlePreflightWorkflow = useCallback(async () => {
+    if (!preflightInput || isCheckingWorkflow) return;
+    const request = { input: preflightInput };
+    setPreflight(request);
+    setCenterTab("diagnostics");
+    const result = await preflightWorkflow(request.input);
+    setPreflight((current) => (current === request ? { ...request, result } : current));
+  }, [isCheckingWorkflow, preflightInput]);
+
   const errorCount = diagnostics.filter((d) => d.severity === "error").length;
   const warningCount = diagnostics.length - errorCount;
+  const preflightStatus = visiblePreflight?.result?.status;
+  const preflightMessage = isCheckingWorkflow
+    ? t("autofight.preflightChecking")
+    : preflightStatus === "verified"
+      ? t("autofight.preflightVerified")
+      : preflightStatus === "invalid"
+        ? t("autofight.preflightInvalid")
+        : preflightStatus === "unavailable"
+          ? t("autofight.preflightUnavailable")
+          : preflightStatus === "failed"
+            ? t("autofight.preflightFailed")
+            : null;
 
   // Live Contract A observation from backend WebsocketStore.
   const exactLiveObs = useAutoFightRuntimeStore(
@@ -1184,14 +1242,46 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
               {t("autofight.loadingWorkflow")}
             </div>
           ) : centerTab === "diagnostics" || !activeWorkflow ? (
-            <DiagnosticsPanel
-              diagnostics={diagnostics}
-              workflow={activeWorkflow}
-              onOpenDetail={(target) => {
-                handleOpenDetail(target);
-                if (activeWorkflow) setCenterTab("graph");
-              }}
-            />
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex items-center border-b border-border p-3">
+                <button
+                  type="button"
+                  onClick={() => void handlePreflightWorkflow()}
+                  disabled={!preflightInput || isCheckingWorkflow}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-accent disabled:opacity-40"
+                >
+                  <AlertCircle className="size-3.5" aria-hidden="true" />
+                  <span>{t("autofight.preflightBtn")}</span>
+                </button>
+              </div>
+              {preflightMessage && visiblePreflight ? (
+                <div role="status" className="border-b border-border bg-muted/40 p-3 text-xs">
+                  <p className="font-semibold">{preflightMessage}</p>
+                  <p className="text-muted-foreground">
+                    {t("autofight.preflightTarget", {
+                      server: visiblePreflight.input.server,
+                      language: visiblePreflight.input.language,
+                    })}
+                  </p>
+                  {visiblePreflight.result?.detail ? (
+                    <p className="break-words text-muted-foreground">
+                      {visiblePreflight.result.detail}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {!visiblePreflight ||
+              (visiblePreflight.result?.diagnostics.length ?? diagnostics.length) > 0 ? (
+                <DiagnosticsPanel
+                  diagnostics={visiblePreflight?.result?.diagnostics ?? diagnostics}
+                  workflow={activeWorkflow}
+                  onOpenDetail={(target) => {
+                    handleOpenDetail(target);
+                    if (activeWorkflow) setCenterTab("graph");
+                  }}
+                />
+              ) : null}
+            </div>
           ) : centerTab === "events" ? (
             <div className="h-full min-h-0 overflow-y-auto p-4">
               {!effectiveObservation || effectiveObservation.events.length === 0 ? (
