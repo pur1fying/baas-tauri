@@ -133,6 +133,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
 
   const probeContractInfo = useAutoFightAuthoringStore((s) => s.probeContractInfo);
   const openAuthoringDocument = useAutoFightAuthoringStore((s) => s.openDocument);
+  const openLocalDocument = useAutoFightAuthoringStore((s) => s.openLocalDocument);
   const undoEdit = useAutoFightAuthoringStore((s) => s.undo);
   const redoEdit = useAutoFightAuthoringStore((s) => s.redo);
   const toggleMcpMode = useAutoFightAuthoringStore((s) => s.toggleMcpMode);
@@ -157,6 +158,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
     source: "sample",
     id: SAMPLE_WORKFLOW_ID,
   });
+  const selectionRef = useRef<ActiveSelection | null>(selection);
   const [localList, setLocalList] = useState<readonly LocalWorkflowSummary[]>([]);
   const [localOffline, setLocalOffline] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
@@ -189,13 +191,34 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const graphRef = useRef<StateGraphHandle>(null);
 
+  const selectWorkflow = useCallback((next: ActiveSelection, resetTabs = true) => {
+    selectionRef.current = next;
+    setSelection(next);
+    setLoadingDoc(false);
+    setLoadedLocalDoc(null);
+    if (resetTabs) setTabsState(createDetailTabsState());
+  }, []);
+
+  useEffect(() => {
+    if (selectionRef.current === null) selectionRef.current = selection;
+    return () => {
+      // Invalidate reads for the previous selection or a closed workbench.
+      if (selectionRef.current === selection) selectionRef.current = null;
+    };
+  }, [selection]);
+
   useEffect(() => {
     void probeContractInfo();
   }, [probeContractInfo]);
 
   // Seed authoring store with built-in sample on initial mount.
   useEffect(() => {
-    if (selection.source === "sample") {
+    const current = useAutoFightAuthoringStore.getState();
+    if (
+      selection.source === "sample" &&
+      selectionRef.current === selection &&
+      (current.sourceKind !== "sample" || current.slug !== SAMPLE_WORKFLOW_ID)
+    ) {
       void openAuthoringDocument({
         slug: SAMPLE_WORKFLOW_ID,
         sourceKind: "sample",
@@ -203,7 +226,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         diskSha256: null,
       });
     }
-  }, [openAuthoringDocument, selection.source]);
+  }, [openAuthoringDocument, selection]);
 
   const refreshLocalList = useCallback(async () => {
     setLoadingList(true);
@@ -222,43 +245,42 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
 
   const selectLocalWorkflow = useCallback(
     async (slug: string) => {
-      setSelection({ source: "local", id: slug });
+      const requested: ActiveSelection = { source: "local", id: slug };
+      selectWorkflow(requested);
       setLoadingDoc(true);
       try {
-        const doc = await getLocalWorkflow(slug);
-        setLoadedLocalDoc({
-          slug: doc.slug,
-          name: doc.name,
-          rawJsonText: doc.rawJsonText,
-          sha256: doc.sha256,
-        });
-        await openAuthoringDocument({
-          slug: doc.slug,
-          sourceKind: "local",
-          rawJson: doc.rawJsonText,
-          diskSha256: doc.sha256,
-          sha256: doc.sha256,
-        });
-        setTabsState(createDetailTabsState());
+        const isCurrent = () => selectionRef.current === requested;
+        const doc = await openLocalDocument(slug, isCurrent);
+        if (doc && isCurrent()) setLoadedLocalDoc(doc);
       } catch (error) {
+        if (selectionRef.current !== requested) return;
         toast.error(t("autofight.loadFailed"), {
           description: error instanceof Error ? error.message : String(error),
         });
       } finally {
-        setLoadingDoc(false);
+        if (selectionRef.current === requested) setLoadingDoc(false);
       }
     },
-    [openAuthoringDocument, t]
+    [openLocalDocument, selectWorkflow, t]
   );
 
   // Live-reload watcher while `--mcp` owns the writer lease on a local workflow.
   useEffect(() => {
     if (writerLease !== "mcp" || selection.source !== "local") return;
-    const targetSlug = selection.id;
+    let active = true;
+    let pending = false;
     const interval = setInterval(() => {
-      void getLocalWorkflow(targetSlug)
+      if (pending || selectionRef.current !== selection) return;
+      pending = true;
+      void getLocalWorkflow(selection.id)
         .then((doc) => {
+          if (!active || selectionRef.current !== selection || doc.slug !== selection.id) {
+            return;
+          }
+          const state = useAutoFightAuthoringStore.getState();
+          if (state.writerLease !== "mcp" || state.busy) return;
           const status = onExternalDiskSnapshot({
+            slug: doc.slug,
             rawJsonText: doc.rawJsonText,
             sha256: doc.sha256,
           });
@@ -273,9 +295,15 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         })
         .catch(() => {
           /* Ignore transient read failures during atomic file replacement. */
+        })
+        .finally(() => {
+          pending = false;
         });
     }, 1500);
-    return () => clearInterval(interval);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, [onExternalDiskSnapshot, selection, writerLease]);
 
   // Handle deep-link requests from TacticalConfig ("Open in Auto-Fight Workbench").
@@ -284,14 +312,14 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
       const slug = consumeRequestedWorkflow();
       if (!slug) return;
       if (slug === SAMPLE_WORKFLOW_ID) {
-        setSelection({ source: "sample", id: SAMPLE_WORKFLOW_ID });
+        selectWorkflow({ source: "sample", id: SAMPLE_WORKFLOW_ID });
         return;
       }
       const uploaded = useAutoFightWorkbenchStore
         .getState()
         .uploadedWorkflows.find((item) => item.id === slug);
       if (uploaded) {
-        setSelection({ source: "uploaded", id: uploaded.id });
+        selectWorkflow({ source: "uploaded", id: uploaded.id });
         void openAuthoringDocument({
           slug: uploaded.id,
           sourceKind: "uploaded",
@@ -306,10 +334,14 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
     handleRequested();
     window.addEventListener(AUTOFIGHT_OPEN_EVENT, handleRequested);
     return () => window.removeEventListener(AUTOFIGHT_OPEN_EVENT, handleRequested);
-  }, [consumeRequestedWorkflow, openAuthoringDocument, selectLocalWorkflow]);
+  }, [consumeRequestedWorkflow, openAuthoringDocument, selectLocalWorkflow, selectWorkflow]);
 
   const effectiveRawJson = useMemo(() => {
-    if (authoringSlug === selection.id && authoringRawJson) {
+    if (
+      authoringSlug === selection.id &&
+      authoringSourceKind === selection.source &&
+      authoringRawJson
+    ) {
       return authoringRawJson;
     }
     if (selection.source === "sample") {
@@ -324,7 +356,14 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
       return loadedLocalDoc.rawJsonText;
     }
     return SAMPLE_WORKFLOW_JSON;
-  }, [authoringRawJson, authoringSlug, loadedLocalDoc, selection, uploadedWorkflows]);
+  }, [
+    authoringRawJson,
+    authoringSlug,
+    authoringSourceKind,
+    loadedLocalDoc,
+    selection,
+    uploadedWorkflows,
+  ]);
 
   const parseOutcome = useMemo(() => {
     if (
@@ -442,23 +481,34 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
     setInspectorOpen(true);
   }, []);
 
+  const canSaveWorkflow =
+    !loadingDoc &&
+    !authoringBusy &&
+    writerLease === "ui" &&
+    authoringSlug === selection.id &&
+    authoringSourceKind === selection.source &&
+    (selection.source !== "local" || loadedLocalDoc?.slug === selection.id);
+
   const handleSaveWorkflow = useCallback(async () => {
-    const targetSlug =
-      selection.source === "sample" ? "hovercraft_insane_demo" : selection.id;
+    if (!canSaveWorkflow || selectionRef.current !== selection) return false;
+    const targetSlug = selection.source === "sample" ? "hovercraft_insane_demo" : selection.id;
     const outcome = await saveToDisk({
+      expectedDocument: { slug: selection.id, sourceKind: selection.source },
       targetSlug,
       name: activeWorkflow?.name ?? targetSlug,
     });
+    if (selectionRef.current !== selection) return false;
     if (outcome.ok) {
+      selectWorkflow({ source: "local", id: outcome.slug }, false);
       setLoadedLocalDoc({
         slug: outcome.slug,
         name: activeWorkflow?.name ?? outcome.slug,
         rawJsonText: useAutoFightAuthoringStore.getState().rawJson,
         sha256: outcome.sha256,
       });
-      setSelection({ source: "local", id: outcome.slug });
       void refreshLocalList();
       toast.success(t("autofight.saveSuccess", { slug: outcome.slug }));
+      return true;
     } else if (outcome.conflict) {
       toast.error(t("autofight.conflictTitle"));
     } else {
@@ -466,14 +516,25 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         description: outcome.errorMessage,
       });
     }
-  }, [activeWorkflow?.name, refreshLocalList, saveToDisk, selection, t]);
+    return false;
+  }, [
+    activeWorkflow?.name,
+    canSaveWorkflow,
+    refreshLocalList,
+    saveToDisk,
+    selection,
+    selectWorkflow,
+    t,
+  ]);
 
   const handleImportFile = useCallback(
     async (file: File | undefined) => {
       if (!file) return;
+      const selectionAtImport = selectionRef.current;
       try {
         const rawJsonText = await file.text();
         const sha256 = await computeTextSha256Hex(rawJsonText);
+        if (selectionRef.current !== selectionAtImport) return;
         const slug = file.name.replace(/\.json$/i, "") || "imported-workflow";
         const check = parseAxisJsonToViewModel(rawJsonText, slug, file.name);
         upsertUploadedWorkflow({
@@ -482,7 +543,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           rawJsonText,
           sha256,
         });
-        setSelection({ source: "uploaded", id: slug });
+        selectWorkflow({ source: "uploaded", id: slug });
         await openAuthoringDocument({
           slug,
           sourceKind: "uploaded",
@@ -490,7 +551,6 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           diskSha256: null,
           sha256,
         });
-        setTabsState(createDetailTabsState());
         if (!check.workflow) {
           setCenterTab("diagnostics");
           toast.error(t("autofight.importInvalidJson"));
@@ -504,7 +564,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
         });
       }
     },
-    [openAuthoringDocument, t, upsertUploadedWorkflow]
+    [openAuthoringDocument, selectWorkflow, t, upsertUploadedWorkflow]
   );
 
   const normalizedSearch = resourceSearch.trim().toLocaleLowerCase();
@@ -763,7 +823,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
             </button>
             <button
               type="button"
-              disabled={authoringBusy || writerLease === "mcp"}
+              disabled={!canSaveWorkflow}
               onClick={() => void handleSaveWorkflow()}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-40"
             >
@@ -826,9 +886,9 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              disabled={!canSaveWorkflow}
               onClick={async () => {
-                await handleSaveWorkflow();
-                if (!isAuthoringDraftDirty(useAutoFightAuthoringStore.getState())) {
+                if (await handleSaveWorkflow()) {
                   toggleMcpMode(true);
                 }
               }}
@@ -1017,10 +1077,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
               <div className="max-h-36 space-y-1 overflow-y-auto">
                 <button
                   type="button"
-                  onClick={() => {
-                    setSelection({ source: "sample", id: SAMPLE_WORKFLOW_ID });
-                    setTabsState(createDetailTabsState());
-                  }}
+                  onClick={() => selectWorkflow({ source: "sample", id: SAMPLE_WORKFLOW_ID })}
                   className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
                     selection.source === "sample"
                       ? "bg-secondary font-semibold text-foreground"
@@ -1036,7 +1093,7 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
                     key={`up:${item.id}`}
                     type="button"
                     onClick={() => {
-                      setSelection({ source: "uploaded", id: item.id });
+                      selectWorkflow({ source: "uploaded", id: item.id });
                       void openAuthoringDocument({
                         slug: item.id,
                         sourceKind: "uploaded",
@@ -1044,7 +1101,6 @@ const AutoFightPage: React.FC<ProfileProps> = ({ profileId }) => {
                         diskSha256: null,
                         sha256: item.sha256,
                       });
-                      setTabsState(createDetailTabsState());
                     }}
                     className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
                       selection.source === "uploaded" && selection.id === item.id

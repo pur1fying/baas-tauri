@@ -6,6 +6,7 @@ import {
   LocalWorkflowRevisionConflictError,
   saveLocalWorkflow,
   type LocalWorkflowApiOptions,
+  type LocalWorkflowDocument,
 } from "@/features/auto-fight/api/localWorkflows";
 import {
   applyOperations as wasmApplyOperations,
@@ -47,6 +48,7 @@ export type ApplyOperationsOutcome =
       readonly applied: false;
       readonly reason:
         | "MCP_LEASE_ACTIVE"
+        | "DOCUMENT_CHANGED"
         | "WASM_UNAVAILABLE"
         | "VALIDATION_REJECTED"
         | "WASM_ERROR";
@@ -93,6 +95,11 @@ export interface AutoFightAuthoringState {
     readonly diskSha256: string | null;
     readonly sha256?: string;
   }) => Promise<void>;
+  openLocalDocument: (
+    slug: string,
+    isCurrent: () => boolean,
+    apiOptions?: LocalWorkflowApiOptions
+  ) => Promise<LocalWorkflowDocument | null>;
   applyOperations: (
     operations: readonly TypedDomainOperation[],
     options?: { readonly server?: string; readonly language?: string }
@@ -106,10 +113,15 @@ export interface AutoFightAuthoringState {
   compareConflictWithDisk: (apiOptions?: LocalWorkflowApiOptions) => Promise<void>;
   dismissConflict: () => void;
   onExternalDiskSnapshot: (doc: {
+    readonly slug: string;
     readonly rawJsonText: string;
     readonly sha256: string;
   }) => "unchanged" | "reloaded" | "conflict";
   saveToDisk: (options?: {
+    readonly expectedDocument?: {
+      readonly slug: string;
+      readonly sourceKind: AuthoringSourceKind;
+    };
     readonly targetSlug?: string;
     readonly name?: string;
     readonly server?: string;
@@ -150,6 +162,9 @@ const INITIAL_STATE = {
   dirtyMcpPrompt: false,
 };
 
+// Distinguish reopening the same slug from continuing to edit an existing document.
+let documentVersion = 0;
+
 export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, get) => ({
   ...INITIAL_STATE,
 
@@ -168,7 +183,9 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
   },
 
   openDocument: async (input) => {
+    const version = ++documentVersion;
     const sha256 = input.sha256 ?? (await computeTextSha256Hex(input.rawJson));
+    if (version !== documentVersion) return;
     set((prev) => ({
       slug: input.slug,
       sourceKind: input.sourceKind,
@@ -176,6 +193,7 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
       draftSha256: sha256,
       diskSha256: input.diskSha256,
       writerLease: input.sourceKind === "local" ? prev.writerLease : "ui",
+      busy: false,
       undoStack: [],
       redoStack: [],
       lastError: null,
@@ -186,8 +204,28 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
     }));
   },
 
+  openLocalDocument: async (slug, isCurrent, apiOptions) => {
+    const doc = await getLocalWorkflow(slug, apiOptions);
+    if (!isCurrent()) return null;
+    if (doc.slug !== slug) throw new Error("Unexpected workflow slug");
+    await get().openDocument({
+      slug,
+      sourceKind: "local",
+      rawJson: doc.rawJsonText,
+      diskSha256: doc.sha256,
+      sha256: doc.sha256,
+    });
+    return doc;
+  },
+
   applyOperations: async (operations, options) => {
     const snapshot = get();
+    const version = documentVersion;
+    const documentChanged = {
+      applied: false,
+      reason: "DOCUMENT_CHANGED",
+      diagnostics: [],
+    } as const;
     if (snapshot.writerLease === "mcp") {
       return {
         applied: false,
@@ -205,6 +243,7 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
         server: options?.server,
         language: options?.language,
       });
+      if (version !== documentVersion) return documentChanged;
 
       if (res.status === "unavailable") {
         set({ busy: false, wasmStatus: "unavailable" });
@@ -231,6 +270,7 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
       if (res.data.applied && typeof res.data.raw_json === "string") {
         const nextRawJson = res.data.raw_json;
         const nextSha = res.data.sha256 ?? (await computeTextSha256Hex(nextRawJson));
+        if (version !== documentVersion) return documentChanged;
         const priorEntry: AuthoringSnapshot = {
           rawJson: snapshot.rawJson,
           draftSha256: snapshot.draftSha256,
@@ -264,6 +304,7 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
         diagnostics: res.data.diagnostics,
       };
     } catch (error) {
+      if (version !== documentVersion) return documentChanged;
       const msg = error instanceof Error ? error.message : String(error);
       set({ busy: false, lastError: msg });
       return {
@@ -354,10 +395,13 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
 
   reloadFromDisk: async (apiOptions) => {
     const slug = get().slug;
-    if (!slug) return false;
+    if (!slug || get().sourceKind !== "local") return false;
+    const version = documentVersion;
     set({ busy: true, lastError: null });
     try {
       const doc = await getLocalWorkflow(slug, apiOptions);
+      if (version !== documentVersion) return false;
+      if (doc.slug !== slug) throw new Error("Unexpected workflow slug");
       set({
         busy: false,
         sourceKind: "local",
@@ -373,6 +417,7 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
       });
       return true;
     } catch (error) {
+      if (version !== documentVersion) return false;
       set({
         busy: false,
         lastError: error instanceof Error ? error.message : String(error),
@@ -384,12 +429,14 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
   compareConflictWithDisk: async (apiOptions) => {
     const state = get();
     if (!state.slug || !state.conflictState) return;
+    const version = documentVersion;
     try {
       const diskDoc = await getLocalWorkflow(state.slug, apiOptions);
       const diffRes = await wasmDiffWorkflow({
         beforeJson: diskDoc.rawJsonText,
         afterJson: state.rawJson,
       });
+      if (version !== documentVersion) return;
       set({
         conflictState: {
           ...state.conflictState,
@@ -399,6 +446,7 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
         },
       });
     } catch (error) {
+      if (version !== documentVersion) return;
       set({
         lastError: error instanceof Error ? error.message : String(error),
       });
@@ -411,7 +459,11 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
 
   onExternalDiskSnapshot: (doc) => {
     const state = get();
-    if (doc.sha256 === state.diskSha256) {
+    if (
+      state.sourceKind !== "local" ||
+      state.slug !== doc.slug ||
+      doc.sha256 === state.diskSha256
+    ) {
       return "unchanged";
     }
     if (state.writerLease === "mcp" || !isAuthoringDraftDirty(state)) {
@@ -446,10 +498,21 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
       };
     }
 
-    const expectedRevision =
-      state.sourceKind === "local" && targetSlug === state.slug
-        ? state.diskSha256
-        : undefined;
+    const expectedDocument = options?.expectedDocument;
+    if (
+      !state.slug ||
+      state.busy ||
+      state.writerLease !== "ui" ||
+      (expectedDocument &&
+        (state.slug !== expectedDocument.slug ||
+          state.sourceKind !== expectedDocument.sourceKind)) ||
+      (state.sourceKind === "local" && (targetSlug !== state.slug || !state.diskSha256))
+    ) {
+      return { ok: false, conflict: false, errorMessage: "Workflow is not ready to save" };
+    }
+
+    const version = documentVersion;
+    const expectedRevision = state.sourceKind === "local" ? state.diskSha256 : undefined;
 
     set({ busy: true, lastError: null });
     try {
@@ -467,6 +530,9 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
         },
         options?.apiOptions
       );
+      if (version !== documentVersion) {
+        return { ok: true, slug: saved.slug, sha256: saved.sha256 };
+      }
       set({
         busy: false,
         slug: saved.slug,
@@ -480,13 +546,14 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
       return { ok: true, slug: saved.slug, sha256: saved.sha256 };
     } catch (error) {
       if (error instanceof LocalWorkflowRevisionConflictError) {
-        set({
-          busy: false,
-          conflictState: {
-            currentDiskSha256: error.currentSha256,
-            message: error.message,
-          },
-        });
+        if (version === documentVersion)
+          set({
+            busy: false,
+            conflictState: {
+              currentDiskSha256: error.currentSha256,
+              message: error.message,
+            },
+          });
         return {
           ok: false,
           conflict: true,
@@ -495,7 +562,7 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
         };
       }
       const msg = error instanceof Error ? error.message : String(error);
-      set({ busy: false, lastError: msg });
+      if (version === documentVersion) set({ busy: false, lastError: msg });
       return {
         ok: false,
         conflict: false,
@@ -505,6 +572,7 @@ export const useAutoFightAuthoringStore = create<AutoFightAuthoringState>((set, 
   },
 
   resetStore: () => {
+    documentVersion++;
     set({ ...INITIAL_STATE });
   },
 }));
