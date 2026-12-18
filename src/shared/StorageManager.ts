@@ -3,6 +3,9 @@ import { TFunction } from "i18next";
 
 type DownloadData = string | Blob | ArrayBuffer | Uint8Array;
 type UploadData = Uint8Array;
+interface DownloadOptions {
+  readonly dialogTitle?: string;
+}
 
 function getExtension(filename: string): string {
   const match = filename.match(/\.([^.]+)$/);
@@ -140,7 +143,8 @@ class StorageUtilWebUI {
   static async download(
     filename: string,
     data: DownloadData | null | undefined,
-    _translator: TFunction
+    _translator: TFunction,
+    _options?: DownloadOptions
   ) {
     if (data == null) {
       console.log("No data provided");
@@ -288,7 +292,8 @@ class StorageUtilTauri {
   static async download(
     filename: string,
     data: DownloadData | null | undefined,
-    translator: TFunction
+    translator: TFunction,
+    options?: DownloadOptions
   ) {
     if (data == null) {
       console.log("No data provided");
@@ -297,7 +302,7 @@ class StorageUtilTauri {
     const { save } = await import("@tauri-apps/plugin-dialog");
     const { writeFile } = await import("@tauri-apps/plugin-fs");
     const target = await save({
-      title: translator("export.log.folderSelect"),
+      title: options?.dialogTitle ?? translator("export.log.folderSelect"),
       defaultPath: filename,
       filters: getFileFilter(filename),
     });
