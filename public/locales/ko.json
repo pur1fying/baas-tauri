@@ -972,6 +972,8 @@
     "editSelectTargetState": "Select target state…",
     "editWasmActive": "BAAS_Cpp WASM Contextual Schema Active",
     "expandSidebar": "Expand workflow sidebar",
+    "exportJson": "JSON 내보내기",
+    "exportJsonFailed": "JSON을 내보낼 수 없습니다.",
     "fieldActionSteps": "Action Steps",
     "fieldBattleType": "Battle Type",
     "fieldConditionType": "Condition Type",

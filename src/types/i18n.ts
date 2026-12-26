@@ -818,6 +818,8 @@ export type TranslationKey =
   | "autofight.editSelectTargetState"
   | "autofight.editWasmActive"
   | "autofight.expandSidebar"
+  | "autofight.exportJson"
+  | "autofight.exportJsonFailed"
   | "autofight.fieldActionSteps"
   | "autofight.fieldBattleType"
   | "autofight.fieldConditionType"

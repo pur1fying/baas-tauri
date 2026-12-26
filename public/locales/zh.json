@@ -972,6 +972,8 @@
     "editSelectTargetState": "选择目标状态…",
     "editWasmActive": "BAAS_Cpp WASM 上下文校验已就绪",
     "expandSidebar": "展开工作流侧栏",
+    "exportJson": "导出 JSON",
+    "exportJsonFailed": "无法导出 JSON。",
     "fieldActionSteps": "动作步骤序列",
     "fieldBattleType": "战斗类型",
     "fieldConditionType": "条件类型",
