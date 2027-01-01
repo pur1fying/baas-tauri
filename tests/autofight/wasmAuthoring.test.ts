@@ -324,9 +324,11 @@ describe("Contract C WASM client and single-writer authoring store", () => {
       2
     );
     const mcpSha = await computeTextSha256Hex(mcpUpdatedJson);
-    const watchStatus = useAutoFightAuthoringStore
-      .getState()
-      .onExternalDiskSnapshot({ rawJsonText: mcpUpdatedJson, sha256: mcpSha });
+    const watchStatus = useAutoFightAuthoringStore.getState().onExternalDiskSnapshot({
+      slug: "hovercraft_insane",
+      rawJsonText: mcpUpdatedJson,
+      sha256: mcpSha,
+    });
     expect(watchStatus).toBe("reloaded");
     expect(JSON.parse(useAutoFightAuthoringStore.getState().rawJson).start_state).toBe(
       "wait_cost"
